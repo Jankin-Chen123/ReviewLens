@@ -1,0 +1,31 @@
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Local credentials and configuration
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+
+# Private data and generated analysis output
+data/raw/
+data/private/
+data/local/
+outputs/
+runs/
+*.log
+
+# Local caches and temporary files
+.cache/
+tmp/
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+Thumbs.db
