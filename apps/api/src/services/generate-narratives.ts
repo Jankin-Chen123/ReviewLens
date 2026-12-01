@@ -7,6 +7,7 @@ import {
   type NarrativeResult,
 } from '@reviewlens/contracts';
 import { sha256 } from '../repositories/artifacts.js';
+import { runById, runSummary } from '../repositories/analysis.js';
 import type { ModelClient } from './analyze-review.js';
 import {
   buildNarrativeUnits,
@@ -72,6 +73,21 @@ function redact(text: string) {
     if (value) text = text.split(value).join('[REDACTED]');
   return text;
 }
+function parseNarrativeOutput(output: string) {
+  let value: unknown;
+  try {
+    value = JSON.parse(output);
+  } catch {
+    return { details: ['请输出完整、可解析的 JSON 对象。'] };
+  }
+  const parsed = narrativeCandidateSchema.safeParse(value);
+  if (parsed.success) return { candidate: parsed.data };
+  return {
+    details: parsed.error.issues
+      .slice(0, 24)
+      .map((issue) => `${issue.path.join('.') || '$'}: ${issue.message}`),
+  };
+}
 export async function generateNarrativeUnit(
   db: Database.Database,
   unit: NarrativeUnit,
@@ -103,11 +119,19 @@ export async function generateNarrativeUnit(
   if (existing) {
     if (existing.config_hash !== configHash)
       throw new Error('NARRATIVE_CHECKPOINT_CHANGED');
-    if (existing.status !== 'pending')
-      return {
-        result: narrativeResultSchema.parse(JSON.parse(existing.payload_json!)),
-        reused: true,
-      };
+    if (existing.status !== 'pending') {
+      const result = narrativeResultSchema.parse(
+        JSON.parse(existing.payload_json!),
+      );
+      if (
+        result.status !== 'needs_review' ||
+        !result.reasons.includes('NARRATIVE_INVALID_STRUCTURE')
+      )
+        return {
+          result,
+          reused: true,
+        };
+    }
   } else
     db.prepare(
       "INSERT INTO narrative_units(narrative_id,run_id,unit_key,scope,user_id,review_id,cluster_id,config_hash,input_json,status) VALUES(?,?,?,?,?,?,?,?,?,'pending')",
@@ -125,9 +149,25 @@ export async function generateNarrativeUnit(
   const save = (result: NarrativeResult) => {
     if (options.signal?.aborted) throw new Error('RUN_CANCELLED');
     const parsed = narrativeResultSchema.parse(result);
-    db.prepare(
-      'UPDATE narrative_units SET status=?,payload_json=? WHERE narrative_id=?',
-    ).run(parsed.status, JSON.stringify(parsed), base.narrative_id);
+    db.transaction(() => {
+      db.prepare(
+        'UPDATE narrative_units SET status=?,payload_json=? WHERE narrative_id=?',
+      ).run(parsed.status, JSON.stringify(parsed), base.narrative_id);
+      if (existing?.status === 'needs_review' && parsed.status === 'accepted') {
+        const run = runById(db, unit.runId)!;
+        if (run.status === 'completed_with_issues') {
+          const summary = runSummary(db, run);
+          if (
+            !summary.failed_count &&
+            !summary.needs_review_count &&
+            !summary.narrative_issue_count
+          )
+            db.prepare(
+              "UPDATE runs SET status='completed',updated_at=? WHERE run_id=?",
+            ).run(new Date().toISOString(), unit.runId);
+        }
+      }
+    }).immediate();
     return { result: parsed, reused: false };
   };
   if (options.signal?.aborted) throw new Error('RUN_CANCELLED');
@@ -147,12 +187,15 @@ export async function generateNarrativeUnit(
       .all(base.narrative_id) as { payload_json: string }[]
   ).map((row) => JSON.parse(row.payload_json) as NarrativeCall);
   let requests = calls.length;
-  let repaired = calls.some((call) => call.repair);
+  if (existing?.status === 'needs_review' && requests >= 3)
+    return {
+      result: narrativeResultSchema.parse(JSON.parse(existing.payload_json!)),
+      reused: true,
+    };
   let retries = calls.filter((call) => call.status === 'failed').length;
-  let lastOutput = calls.at(-1)?.output_text ?? '';
+  let previous = calls.findLast((call) => call.status === 'succeeded');
   let problems = ['NARRATIVE_REQUEST_BUDGET_EXHAUSTED'];
   let lastId = calls.at(-1)?.call_id ?? null;
-  let repairing = false;
   const persistCall = (call: NarrativeCall) =>
     db
       .prepare(
@@ -165,14 +208,36 @@ export async function generateNarrativeUnit(
         call.status,
         JSON.stringify(call),
       );
-  while (requests < 3) {
+  while (true) {
     if (options.signal?.aborted) throw new Error('RUN_CANCELLED');
-    const input = repairing
+    const output = previous && parseNarrativeOutput(previous.output_text);
+    if (previous && output) {
+      const checked =
+        output.candidate &&
+        validateNarrative(output.candidate, unit, sampled.evidence);
+      problems = checked ? checked.errors : ['NARRATIVE_INVALID_STRUCTURE'];
+      if (!problems.length && checked?.statements.length)
+        return save({
+          ...base,
+          status: 'accepted',
+          title: checked.titleAspects
+            ? `${base.title}：${checked.titleAspects}`
+            : base.title,
+          statements: checked.statements,
+          model_call_id: previous.call_id,
+        });
+      if (!problems.length) problems = ['NARRATIVE_NO_SUPPORTED_STATEMENTS'];
+      if (previous.repair && !output.details) break;
+    }
+    if (requests >= 3) break;
+    const input = previous
       ? JSON.stringify({
           original_input: sampled.input,
-          previous_output: lastOutput,
+          previous_output: previous.output_text,
           validation_errors: problems,
-          instruction: '仅修正JSON结构、引用或原文摘录，不新增证据或解释。',
+          field_errors: output?.details,
+          instruction:
+            '按错误位置重做摘要。每个引用仅含 quadruple_id 和 quote，逐字复制同一条 evidence 的 ID 和原话。优先选取少量代表性引用，核实情感分类。只返回完整 JSON。',
         })
       : JSON.stringify(sampled.input);
     if (
@@ -191,7 +256,7 @@ export async function generateNarrativeUnit(
       call_id: randomUUID(),
       narrative_id: base.narrative_id,
       attempt: ++requests,
-      repair: repairing,
+      repair: Boolean(previous),
       status: 'started',
       model: options.client.model.id,
       provider_id: options.client.model.provider,
@@ -236,7 +301,6 @@ export async function generateNarrativeUnit(
           .map((part) => part.text)
           .join('\n'),
       );
-      lastOutput = call.output_text;
       call.usage = {
         input: response.usage.input,
         output: response.usage.output,
@@ -260,33 +324,7 @@ export async function generateNarrativeUnit(
       call.status = 'succeeded';
       call.elapsed_ms = Date.now() - started;
       persistCall(call);
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(lastOutput);
-      } catch {
-        parsed = null;
-      }
-      const candidate = narrativeCandidateSchema.safeParse(parsed);
-      const checked = candidate.success
-        ? validateNarrative(candidate.data, unit, sampled.evidence)
-        : undefined;
-      problems = candidate.success
-        ? checked!.errors
-        : ['NARRATIVE_INVALID_STRUCTURE'];
-      if (!problems.length && checked?.statements.length)
-        return save({
-          ...base,
-          status: 'accepted',
-          title: checked.titleAspects
-            ? `${base.title}：${checked.titleAspects}`
-            : base.title,
-          statements: checked.statements,
-          model_call_id: lastId,
-        });
-      if (!problems.length) problems = ['NARRATIVE_NO_SUPPORTED_STATEMENTS'];
-      if (repaired) break;
-      repaired = true;
-      repairing = true;
+      previous = call;
     } catch (error) {
       if (call.status === 'succeeded') throw error;
       call.status = 'failed';
@@ -316,7 +354,7 @@ export async function generateNarrativeUnit(
           call.http_status === 408 ||
           call.http_status === 429 ||
           call.http_status >= 500);
-      if (!retryable || retries >= 1)
+      if (!retryable || retries >= 1 || requests >= 3)
         return save({
           ...base,
           status: 'failed',

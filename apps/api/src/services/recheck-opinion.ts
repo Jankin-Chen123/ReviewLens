@@ -3,7 +3,11 @@ import {
   type Quadruple,
 } from '@reviewlens/contracts';
 import type { ReviewAnalysis } from './analyze-review.js';
-import type { AnalysisResources } from './analysis-resources.js';
+import {
+  opinionRepairVersion,
+  opinionRepairSchema,
+  type AnalysisResources,
+} from './analysis-resources.js';
 import type { ReviewContext } from './review-context.js';
 import { validateAtos } from './validate-atos.js';
 
@@ -17,7 +21,11 @@ export function prepareArchivedOpinion(
 ) {
   if (quad.human_review) return quad;
   const call = calls.find((item) => item.model_call_id === quad.model_call_id);
-  const output = productExtractionInputSchema.safeParse(call?.output);
+  const schema =
+    quad.prompt_version === opinionRepairVersion
+      ? opinionRepairSchema
+      : productExtractionInputSchema;
+  const output = schema.safeParse(call?.output);
 
   const compact = (text: string | null) =>
     text?.replace(/(?<=\p{Script=Han})[ \t]+|[ \t]+(?=\p{Script=Han})/gu, '');
@@ -30,7 +38,11 @@ export function prepareArchivedOpinion(
       item.sentiment === quad.sentiment,
   );
   const original = matches?.length === 1 ? matches[0]! : quad;
-  const checked = validateAtos(original, context, resources, {
+  const candidate = { ...original } as typeof original & {
+    repair_index?: number;
+  };
+  delete candidate.repair_index;
+  const checked = validateAtos(candidate, context, resources, {
     runId: quad.run_id,
     modelCallId: quad.model_call_id,
     promptVersion: quad.prompt_version,
@@ -53,5 +65,13 @@ export function prepareArchivedOpinion(
         checked.review_reasons.push(reason);
     }
   }
-  return { ...checked, quadruple_id: quad.quadruple_id };
+  if (quad.status === 'needs_review' && !checked.review_reasons.length)
+    checked.review_reasons.push(...quad.review_reasons);
+  return {
+    ...checked,
+    status: checked.review_reasons.length
+      ? ('needs_review' as const)
+      : checked.status,
+    quadruple_id: quad.quadruple_id,
+  };
 }

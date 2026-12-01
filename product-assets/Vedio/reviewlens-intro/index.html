@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ReviewLens · 产品介绍风格方向</title>
+  <style>
+    @font-face {
+      font-family: "Noto Sans SC";
+      src: url("./fonts/NotoSansSC-VF.ttf") format("truetype");
+      font-weight: 100 900;
+    }
+    html, body { margin: 0; overflow: hidden; background: #251426; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <script type="module" src="./preview.js"></script>
+  <script type="module">
+    import { stageSize, setupCanvas } from './motion.js';
+    import { DUR } from './timeline.js';
+
+    const { W, H } = stageSize();
+    const ctx = setupCanvas(document.getElementById('c'), W, H);
+    const direction = new URLSearchParams(location.search).get('dir') || 'a';
+    const images = {};
+    for (const [name, source] of Object.entries({
+      icon: './assets/ReviewLens-icon.png',
+      campaign: './assets/campaign-attitudes.png',
+      interface: './assets/opinions.png',
+    })) {
+      const picture = new Image();
+      picture.src = source;
+      await picture.decode();
+      images[name] = picture;
+    }
+    await Promise.all([
+      document.fonts.load('400 42px "Noto Sans SC"'),
+      document.fonts.load('700 96px "Noto Sans SC"'),
+      document.fonts.load('900 132px "Noto Sans SC"'),
+    ]);
+
+    const colors = {
+      plum: '#291529',
+      plumDark: '#190e1e',
+      lavender: '#d6a3f4',
+      pale: '#f4edeb',
+      orange: '#ff823f',
+      ink: '#211826',
+    };
+    const ease = value => {
+      const x = Math.max(0, Math.min(1, value));
+      return x * x * (3 - 2 * x);
+    };
+    const progression = (t, start, length) => ease((t - start) / length);
+
+    function roundRect(x, y, width, height, radius, fill, stroke, lineWidth = 1) {
+      ctx.beginPath();
+      ctx.roundRect(x, y, width, height, radius);
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineWidth; ctx.stroke(); }
+    }
+
+    function text(value, x, y, size, color, weight = 700, align = 'left') {
+      ctx.fillStyle = color;
+      ctx.font = `${weight} ${size}px "Noto Sans SC", sans-serif`;
+      ctx.textAlign = align;
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillText(value, x, y);
+    }
+
+    function logo(x, y, dark = false) {
+      ctx.drawImage(images.icon, x, y - 33, 52, 52);
+      text('ReviewLens', x + 66, y + 3, 29, dark ? colors.ink : '#fff', 800);
+    }
+
+    function drawPaper(t) {
+      ctx.fillStyle = colors.plum;
+      ctx.fillRect(0, 0, 1920, 1080);
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,.38)';
+      ctx.shadowBlur = 36;
+      ctx.shadowOffsetY = 26;
+      roundRect(74, 72, 690, 936, 8, '#3b203a');
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(74, 72, 690, 936, 8);
+      ctx.clip();
+      ctx.drawImage(images.campaign, 74, 72, 690, 936);
+      ctx.restore();
+
+      logo(852, 118);
+      text('一条评论，', 846, 326, 100, '#fff', 900);
+      text('两种态度。', 846, 453, 100, colors.lavender, 900);
+      text('拆开看，才看得到真实的使用体验。', 850, 525, 34, '#dbcbdc', 400);
+
+      const reveal = progression(t, 11.3, 3.5);
+      const cards = [
+        { y: 602, fill: '#fff3ec', tag: '喜欢', sentence: '白天拍人好看', accent: '#d26141' },
+        { y: 767, fill: '#e3c5f5', tag: '困扰', sentence: '晚上拍孩子总是糊', accent: '#6c366e' },
+      ];
+      cards.forEach((card, index) => {
+        const k = progression(t, 11.3 + index * .42, 2.6);
+        ctx.save();
+        ctx.globalAlpha = k;
+        const x = 850 + (1 - k) * 180;
+        ctx.shadowColor = 'rgba(0,0,0,.22)';
+        ctx.shadowBlur = 18;
+        ctx.shadowOffsetY = 11;
+        roundRect(x, card.y, 968, 134, 7, card.fill);
+        ctx.restore();
+        if (k > .02) {
+          ctx.save(); ctx.globalAlpha = k;
+          roundRect(x + 28, card.y + 29, 96, 74, 4, card.accent);
+          text(card.tag, x + 76, card.y + 77, 30, '#fff', 700, 'center');
+          text(card.sentence, x + 154, card.y + 87, 49, colors.ink, 700);
+          ctx.restore();
+        }
+      });
+      ctx.fillStyle = colors.orange;
+      ctx.fillRect(850, 980, 122 * reveal, 8);
+      text('用户原话，成为讨论的起点。', 1000, 994, 27, '#dbcbdc', 400);
+    }
+
+    function drawInterface(t) {
+      ctx.fillStyle = '#f5f3f7';
+      ctx.fillRect(0, 0, 1920, 1080);
+      logo(106, 112, true);
+      text('同一句话里，', 104, 292, 90, colors.ink, 900);
+      text('有两种体验。', 104, 405, 90, '#724187', 900);
+      text('ReviewLens 逐条整理评论中的具体观点。', 110, 479, 32, '#625c70', 400);
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(62,38,71,.15)';
+      ctx.shadowBlur = 60;
+      ctx.shadowOffsetY = 26;
+      roundRect(792, 126, 1025, 825, 24, '#fff');
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath(); ctx.roundRect(792, 126, 1025, 825, 24); ctx.clip();
+      ctx.drawImage(images.interface, 0, 0, images.interface.width, images.interface.height, 792, 126, 1025, 825);
+      ctx.restore();
+      roundRect(792, 126, 1025, 825, 24, null, '#dfd9e8', 2);
+
+      const k = progression(t, 11.2, 2.8);
+      const rows = [
+        { y: 587, color: '#fff3ed', label: '正向', phrase: '白天拍人好看', mark: '#e48559' },
+        { y: 735, color: '#f0e3f5', label: '负向', phrase: '晚上拍孩子总是糊', mark: '#9160a3' },
+      ];
+      rows.forEach((row, index) => {
+        const progress = progression(t, 11.5 + index * .42, 1.8);
+        ctx.save(); ctx.globalAlpha = progress;
+        const x = 106 + (1 - progress) * 85;
+        roundRect(x, row.y, 580, 123, 20, row.color);
+        roundRect(x + 23, row.y + 28, 85, 66, 14, row.mark);
+        text(row.label, x + 65, row.y + 73, 27, '#fff', 700, 'center');
+        text(row.phrase, x + 129, row.y + 78, 39, colors.ink, 700);
+        ctx.restore();
+      });
+      ctx.strokeStyle = '#ff823f';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(696, 671);
+      ctx.bezierCurveTo(745, 671, 750, 540, 846, 540);
+      ctx.stroke();
+      ctx.fillStyle = '#ff823f';
+      ctx.beginPath(); ctx.arc(846, 540, 12 + 7 * k, 0, Math.PI * 2); ctx.fill();
+      text('真实产品界面 · 示例数据', 110, 996, 25, '#777083', 400);
+    }
+
+    function drawEvidence(t) {
+      ctx.fillStyle = colors.plumDark;
+      ctx.fillRect(0, 0, 1920, 1080);
+      logo(100, 110);
+      text('从相似的原话，', 98, 284, 78, '#fff', 900);
+      text('找到同一个问题。', 98, 394, 78, colors.orange, 900);
+
+      const notes = [
+        { y: 542, text: '“晚上拍孩子总是糊”', fill: '#eee1ed' },
+        { y: 688, text: '“晚上拍猫，总拍不清”', fill: '#d6b7e4' },
+      ];
+      notes.forEach((note, index) => {
+        const p = progression(t, 10.8 + index * .3, 2.5);
+        ctx.save(); ctx.globalAlpha = p;
+        const x = 105 + (1 - p) * 140;
+        ctx.shadowColor = 'rgba(0,0,0,.3)';
+        ctx.shadowBlur = 24; ctx.shadowOffsetY = 14;
+        roundRect(x, note.y, 650, 112, 8, note.fill);
+        ctx.restore();
+        ctx.save(); ctx.globalAlpha = p;
+        text(note.text, x + 34, note.y + 75, 42, colors.ink, 700);
+        ctx.restore();
+      });
+
+      const clusters = [
+        { x: 1100, y: 420, color: '#d39eef', spread: 160 },
+        { x: 1455, y: 640, color: '#ff823f', spread: 155 },
+        { x: 1150, y: 820, color: '#70a6c5', spread: 125 },
+      ];
+      const spread = progression(t, 11.5, 3.5);
+      clusters.forEach((cluster, group) => {
+        for (let i = 0; i < 52; i++) {
+          const a = i * 2.39996 + group * 1.7;
+          const r = Math.sqrt((i + 1) / 52) * cluster.spread;
+          const x = cluster.x + Math.cos(a) * r * spread;
+          const y = cluster.y + Math.sin(a) * r * spread;
+          ctx.fillStyle = cluster.color;
+          ctx.globalAlpha = .45 + .5 * ((Math.sin(i * 8.71 + group) + 1) / 2);
+          ctx.beginPath(); ctx.arc(x, y, 4 + (i % 4), 0, Math.PI * 2); ctx.fill();
+        }
+      });
+      ctx.globalAlpha = 1;
+      const target = { x: 1455, y: 640 };
+      ctx.strokeStyle = colors.orange;
+      ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(760, 590);
+      ctx.bezierCurveTo(930, 520, 1120, 600, target.x, target.y);
+      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(760, 743);
+      ctx.bezierCurveTo(950, 775, 1130, 690, target.x, target.y);
+      ctx.stroke();
+      ctx.strokeStyle = '#fff4e8';
+      ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.arc(target.x, target.y, 178, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(1582, 766); ctx.lineTo(1738, 921); ctx.stroke();
+      text('点开观点，读到原话', 1268, 1010, 29, '#dbbfd7', 500);
+    }
+
+    window.DUR = DUR;
+    window.render = t => {
+      ctx.save();
+      ctx.scale(W / 1920, H / 1080);
+      if (direction === 'b') drawInterface(t);
+      else if (direction === 'c') drawEvidence(t);
+      else drawPaper(t);
+      ctx.restore();
+    };
+    window.render(16);
+    window.READY = true;
+  </script>
+</body>
+</html>

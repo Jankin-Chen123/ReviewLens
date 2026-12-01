@@ -84,6 +84,7 @@ it('SIMULATED verifies a category against the exact buyer wording before reusing
     })),
   });
   faux.setResponses([
+    fauxAssistantMessage(JSON.stringify(classification)),
     fauxAssistantMessage(output),
     fauxAssistantMessage(output),
   ]);
@@ -112,6 +113,12 @@ it('SIMULATED verifies a category against the exact buyer wording before reusing
     context: { ...base.context, focus },
     jev,
   });
+  expect(result.calls.map((c) => c.stage)).toEqual([
+    'classify',
+    'extract',
+    'extract',
+    'verify',
+  ]);
   expect(result.quadruples).toHaveLength(3);
   for (const q of result.quadruples.slice(0, 2)) {
     expect(q).toMatchObject({
@@ -183,7 +190,7 @@ it('SIMULATED repairs only the aspect citation while keeping the verbatim opinio
   expect(result.calls.map((c) => c.prompt_version)).toEqual([
     'classify-v3',
     'extract-v3',
-    'extract-v3+repair-v3',
+    'extract-v3+opinion-repair-v1',
   ]);
   expect(result.calls[2]?.visible_request.input).toContain(
     '0:ASPECT_RAW_UNSUPPORTED',
@@ -204,151 +211,112 @@ it('SIMULATED repairs only the aspect citation while keeping the verbatim opinio
     ]),
   });
 });
-it('SIMULATED Jev classifies multiple labels and checks each opinion against the author before publishing', async () => {
-  const { base, faux } = await fixture();
-  const paraphrase = quadruple('拍照', '拍得模糊', 'negative');
-  paraphrase.evidence.forEach((e) => {
-    if (e.field !== 'target') e.quote = '小米15拍照并不清晰';
-  });
-  const invented = quadruple('拍照', '一小时掉帧五次', 'negative');
-  faux.setResponses([
-    fauxAssistantMessage(
-      JSON.stringify({
-        quadruples: [paraphrase, invented],
-        reason: 'SIMULATED',
-      }),
-    ),
-  ]);
-  const jev: JevClient = async (payload, _signal, observe) => {
-    observe(200);
-    const scores = Object.fromEntries(
-      Object.keys(payload.questions).map((k) => [
-        k,
-        ['defect', 'request', 'opinion_0', 'aspect_0'].includes(k)
-          ? 0.98
-          : 0.02,
+it.each(['fixed', 'still-pending', 'uncertain', 'service-error'] as const)(
+  'SIMULATED only unresolved items after one targeted repair reach Jev (%s)',
+  async (outcome) => {
+    const { base, faux } = await fixture();
+    const text = '小米15拍照清晰。晚上拍照灯光炫光比较大';
+    const candidate = (opinion: string, category: string) => ({
+      ...quadruple('拍照', opinion, 'negative'),
+      normalized_aspect: category,
+      evidence: ['aspect', 'opinion', 'sentiment', 'target'].map((field) => ({
+        field,
+        source: 'review_text',
+        review_id: 'simulated-focus',
+        quote: field === 'target' ? '小米15' : opinion,
+      })),
+    });
+    const clear = {
+      ...candidate('小米15拍照清晰', '拍照'),
+      sentiment: 'positive',
+    };
+    const night = candidate('晚上拍照灯光炫光比较大', '夜景拍摄');
+    const send = (quadruples: unknown[]) =>
+      fauxAssistantMessage(JSON.stringify({ reason: 'SIMULATED', quadruples }));
+    faux.setResponses([
+      fauxAssistantMessage(JSON.stringify(classification)),
+      send([clear, night]),
+      send([
+        {
+          ...night,
+          repair_index: 0,
+          normalized_aspect: outcome === 'fixed' ? '拍照' : '夜景拍摄',
+        },
       ]),
+    ]);
+    const jev: JevClient = async (p, _signal, observe) => {
+      expect(Object.keys(p.questions).sort()).toEqual([
+        'aspect_0',
+        'opinion_0',
+      ]);
+      expect(p.questions.opinion_0!.instructions).toContain(night.opinion);
+      if (outcome === 'service-error') {
+        observe(403);
+        throw Error('MODEL_REQUEST_FAILED');
+      }
+      observe(200);
+      return {
+        scores: {
+          opinion_0: outcome === 'uncertain' ? 0.5 : 0.97,
+          aspect_0: 0.98,
+        },
+        usage: { input: 1, output: 1, total_tokens: 2 },
+      };
+    };
+    const result = await analyzeReview({
+      ...base,
+      context: { ...base.context, focus: { ...base.context.focus, text } },
+      jev,
+    });
+    expect(result.calls.map((c) => c.stage)).toEqual(
+      outcome === 'fixed'
+        ? ['classify', 'extract', 'extract']
+        : ['classify', 'extract', 'extract', 'verify'],
     );
-    return { scores, usage: { input: 10, output: 3, total_tokens: 13 } };
-  };
-  const result = await analyzeReview({ ...base, jev });
-  expect(result.calls.map((c) => [c.stage, c.provider_id])).toEqual([
-    ['classify', 'typesafe'],
-    ['extract', base.client.model.provider],
-    ['verify', 'typesafe'],
-  ]);
-  expect(result.classification?.labels).toEqual(['defect', 'request']);
-  expect(result.quadruples[0]).toMatchObject({
-    opinion: '小米15拍照并不清晰',
-    status: 'accepted',
-    judgment_call_id: result.calls[2]!.model_call_id,
-  });
-  expect(result.quadruples[1]?.review_reasons).toContain(
-    'OPINION_UNSUPPORTED_BY_REVIEW',
-  );
-  expect(result.status).toBe('needs_review');
-});
-
-it('SIMULATED Jev decides night photography and polarity on the same located words, including uncertain verdicts', async () => {
+    const feedback = JSON.parse(result.calls[2]!.visible_request.input);
+    expect(
+      feedback.previous_output.quadruples.map(
+        (q: { opinion: string }) => q.opinion,
+      ),
+    ).toEqual([night.opinion]);
+    expect(feedback.reported_issues).toContain('0:ASPECT_CATEGORY_UNSUPPORTED');
+    expect(result.quadruples[0]).toMatchObject({
+      status: 'accepted',
+      model_call_id: result.calls[1]!.model_call_id,
+    });
+    expect(result.quadruples[0]?.judgment_call_id).toBeUndefined();
+    expect(result.quadruples[1]?.status).toBe(
+      ['fixed', 'still-pending'].includes(outcome)
+        ? 'accepted'
+        : 'needs_review',
+    );
+    if (outcome === 'still-pending')
+      expect(result.quadruples[1]?.judgment_call_id).toBe(
+        result.calls[3]?.model_call_id,
+      );
+    if (outcome === 'service-error')
+      expect(result.reasons).toContain('MODEL_HTTP_403');
+  },
+);
+it('SIMULATED first-pass success never calls Jev or requests a repair', async () => {
   const { base, faux } = await fixture();
-  const text = '晚上拍照灯光炫光比较大';
-  const original = quadruple('拍照', text, 'negative');
-  const input = {
-    ...original,
-    normalized_aspect: '夜景拍摄',
-    target: null,
-    normalized_target: null,
-    target_granularity: 'unknown',
-    evidence: original.evidence
-      .filter((e) => e.field !== 'target')
-      .map((e) => ({ ...e, quote: text })),
-  };
   faux.setResponses([
+    fauxAssistantMessage(JSON.stringify(classification)),
     fauxAssistantMessage(
       JSON.stringify({
         reason: 'SIMULATED',
-        quadruples: [
-          input,
-          { ...input, sentiment: 'positive' },
-          { ...input, sentiment: 'neutral' },
-        ],
+        quadruples: [quadruple('拍照', '并不清晰', 'negative')],
       }),
     ),
   ]);
-  const jev: JevClient = async (body) => ({
-    scores: Object.fromEntries(
-      Object.keys(body.questions).map((k) => [
-        k,
-        k === 'opinion_1'
-          ? 0.05
-          : k === 'opinion_2'
-            ? 0.5
-            : k === 'defect' || k.startsWith('aspect_') || k === 'opinion_0'
-              ? 0.97
-              : 0.02,
-      ]),
-    ),
-    usage: { input: 0, output: 0, total_tokens: 0 },
-  });
   const result = await analyzeReview({
     ...base,
-    context: { ...base.context, focus: { ...base.context.focus, text } },
-    jev,
+    jev: async () => {
+      throw Error('unexpected Jev request');
+    },
   });
-  expect(result.calls.map((c) => c.stage)).toEqual([
-    'classify',
-    'extract',
-    'verify',
-  ]);
-  expect(result.quadruples.map((q) => q.review_reasons)).toEqual([
-    [],
-    ['OPINION_UNSUPPORTED_BY_REVIEW'],
-    ['JEV_OPINION_INCONCLUSIVE'],
-  ]);
-  expect(result.quadruples.map((q) => q.status)).toEqual([
-    'accepted',
-    'needs_review',
-    'needs_review',
-  ]);
-});
-it('SIMULATED unavailable Jev verification never releases unchecked candidates', async () => {
-  const { base, faux } = await fixture();
-  faux.setResponses([
-    fauxAssistantMessage(
-      JSON.stringify({
-        quadruples: [quadruple('拍照', '并不清晰', 'negative')],
-        reason: 'SIMULATED',
-      }),
-    ),
-  ]);
-  const jev: JevClient = async (payload, _signal, observe) => {
-    if (payload.questions.opinion_0) {
-      observe(403);
-      throw new Error('MODEL_REQUEST_FAILED');
-    }
-    observe(200);
-    return {
-      scores: {
-        defect: 0.95,
-        request: 0.1,
-        experience: 0.1,
-        invalid: 0.1,
-        irrelevant: 0.1,
-        advertisement: 0.1,
-      },
-      usage: { input: 1, output: 1, total_tokens: 2 },
-    };
-  };
-  const result = await analyzeReview({ ...base, jev });
-  expect(result).toMatchObject({
-    status: 'failed',
-    quadruples: [],
-    reasons: ['MODEL_HTTP_403'],
-  });
-  expect(result.calls.at(-1)).toMatchObject({
-    stage: 'verify',
-    status: 'failed',
-  });
+  expect(result.calls.map((c) => c.stage)).toEqual(['classify', 'extract']);
+  expect(result.status).toBe('accepted');
 });
 it('accepts a grounded short review on the first extraction even when the model omits its citation list', async () => {
   const { faux, base } = await fixture();
@@ -520,7 +488,7 @@ it('SIMULATED actual Pi runtime: permits only one correction, retaining original
   expect(result.quadruples[0]?.status).toBe('needs_review');
   expect(result.raw_extractions).toHaveLength(2);
   expect(result.calls).toHaveLength(3);
-  expect(result.calls[2]?.prompt_version).toBe('extract-v3+repair-v3');
+  expect(result.calls[2]?.prompt_version).toBe('extract-v3+opinion-repair-v1');
 });
 it('SIMULATED fenced JSON passes shape validation, keeps raw responses and consumes no repair call', async () => {
   const { faux, base } = await fixture();
@@ -582,7 +550,7 @@ it('SIMULATED an empty repair retains both the grounded original and the candida
       JSON.stringify({ quadruples: [good, bad], reason: 'first' }),
     ),
     fauxAssistantMessage(
-      JSON.stringify({ quadruples: [good, corrected], reason: 'fixed' }),
+      JSON.stringify({ quadruples: [corrected], reason: 'fixed' }),
     ),
   ]);
   const repaired = await analyzeReview(base);

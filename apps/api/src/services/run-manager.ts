@@ -177,7 +177,7 @@ export class RunManager {
       ...(variant !== 'validated'
         ? { extraction_variant: variant, experiment_protocol: 'ab-v1' }
         : {}),
-      max_comment_calls: decisionModel ? 5 : 4,
+      max_comment_calls: decisionModel ? 6 : variant === 'validated' ? 5 : 4,
       max_coordinator_calls: 40,
       concurrency: 3,
       batch_policy: 'min12-ceil-selected-over30',
@@ -298,12 +298,6 @@ export class RunManager {
       undefined,
       variant,
     );
-    if (
-      !source &&
-      version.config.decision_model &&
-      !process.env.TYPESAFE_API_KEY?.trim()
-    )
-      throw new RunError('JEV_NOT_CONFIGURED', 422);
     const runId = randomUUID();
     const now = new Date().toISOString();
     const sourceConfig: RunConfig | undefined =

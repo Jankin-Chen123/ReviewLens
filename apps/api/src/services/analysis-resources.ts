@@ -2,9 +2,23 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { targetGranularitySchema } from '@reviewlens/contracts';
+import {
+  targetGranularitySchema,
+  productExtractionInputSchema,
+} from '@reviewlens/contracts';
 import { projectRoot } from '../config/environment.js';
-export const validationVersion = 'opinion-grounding-v8';
+export const validationVersion = 'opinion-grounding-v9';
+
+export const opinionRepairVersion = 'extract-v3+opinion-repair-v1';
+export const opinionRepairSchema = productExtractionInputSchema.extend({
+  quadruples: z
+    .array(
+      productExtractionInputSchema.shape.quadruples.element.extend({
+        repair_index: z.number().int().nonnegative().optional(),
+      }),
+    )
+    .max(20),
+});
 
 const taxonomySchema = z.strictObject({
   version: z.string(),

@@ -197,7 +197,7 @@ export function App() {
       <div className="shell">
         <aside className="workspace-sidebar" aria-label="ReviewLens">
           <div className="brand">
-            <img src="/favicon.svg" width={36} height={36} alt="" />
+            <img src="/ReviewLens-icon.png" width={36} height={36} alt="" />
             <div>
               <strong>ReviewLens</strong>
               <span>手机评论分析</span>

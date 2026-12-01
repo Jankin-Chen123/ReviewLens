@@ -15,12 +15,14 @@ import {
 } from '../apps/api/dist/services/analysis-resources.js';
 
 import {
-  groundingPayload,
-  applyGroundingDecision,
-  requestJev,
   jevVersion,
   jevModel,
 } from '../apps/api/dist/services/jev-decisions.js';
+import {
+  analyzeReview,
+  decodeAnalysisJson,
+} from '../apps/api/dist/services/analyze-review.js';
+import { createTextModelRuntime } from '../apps/api/dist/services/model-runtime.js';
 import { runProductTitles } from '../apps/api/dist/services/product-titles.js';
 import { prepareArchivedOpinion } from '../apps/api/dist/services/recheck-opinion.js';
 
@@ -49,6 +51,8 @@ try {
   const id = randomUUID();
   const verified = new Map();
   const calls = [];
+  const corrections = new Map();
+  let client;
   if (!existing()) {
     const reviews = new Map(
       datasetReviews(db, source.dataset_id).map((r) => [r.review_id, r]),
@@ -74,53 +78,58 @@ try {
         )
         .all(sourceId, row.review_id)
         .map((r) => JSON.parse(r.payload_json))
-        .filter((q) => !q.human_review)
+        .filter((q) => !q.human_review && q.status === 'needs_review')
         .map((q) => prepareArchivedOpinion(q, raw, context, resources));
-      if (!quads.length) continue;
-      const body = groundingPayload(context, quads);
-      const callId = randomUUID(),
-        started = Date.now();
-      const answer = await requestJev(
-        body,
-        AbortSignal.timeout(90000),
-        () => {},
-      );
-      const input = JSON.stringify(body),
-        system = jevVersion + '-verify';
-      calls.push({
-        model_call_id: callId,
-        run_id: id,
-        review_id: row.review_id,
-        stage: 'verify',
-        prompt_version: system,
-        resources_hash: resourcesHash,
-        model: jevModel,
-        provider_id: 'typesafe',
-        attempt: 1,
-        request_hash: createHash('sha256')
-          .update(JSON.stringify({ system, input }))
-          .digest('hex'),
-        visible_request: { system, input },
-        output_text: JSON.stringify(answer.scores),
-        started_at: new Date(started).toISOString(),
-        elapsed_ms: Date.now() - started,
-        usage: answer.usage,
-        status: 'succeeded',
-        error_code: null,
-        http_status: 200,
-        estimated_cost: null,
-      });
-      quads.forEach((q, i) =>
-        verified.set(
-          q.quadruple_id,
-          applyGroundingDecision(
-            q,
-            answer.scores['opinion_' + i],
-            callId,
-            answer.scores['aspect_' + i],
-          ),
+      for (const q of quads) verified.set(q.quadruple_id, q);
+      if (!quads.some((q) => q.status === 'needs_review')) continue;
+      client ??= await createTextModelRuntime();
+      const outcome = await analyzeReview({
+        runId: id,
+        context,
+        resources,
+        client,
+        archivedOpinions: quads,
+        previouslyRepaired: new Set(
+          quads
+            .filter((q) => {
+              if (!q.prompt_version.endsWith('+repair-v3')) return false;
+              const call = db
+                .prepare(
+                  'SELECT payload_json FROM model_calls WHERE model_call_id=?',
+                )
+                .get(q.model_call_id);
+              if (!call) return false;
+              const request = JSON.parse(
+                JSON.parse(call.payload_json).visible_request.input,
+              );
+              if (
+                !request.reported_issues?.some((reason) => /^\d+:/.test(reason))
+              )
+                return false;
+              let previous;
+              try {
+                previous = decodeAnalysisJson(
+                  request.previous_output,
+                  'extract',
+                ).quadruples;
+              } catch {
+                return false;
+              }
+              if (!Array.isArray(previous)) return false;
+              return previous.some(
+                (item, i) =>
+                  item.opinion === q.opinion &&
+                  request.reported_issues?.some((reason) =>
+                    reason.startsWith(i + ':'),
+                  ),
+              );
+            })
+            .map((q) => q.quadruple_id),
         ),
-      );
+      });
+      for (const q of outcome.quadruples) verified.set(q.quadruple_id, q);
+      calls.push(...outcome.calls);
+      corrections.set(row.review_id, outcome);
     }
   }
   const result = db
@@ -150,6 +159,27 @@ try {
       );
       for (const call of calls) recordCall(db, call);
       copyExtraction(db, sourceId, id, config.review_ids, verified);
+      for (const [reviewId, outcome] of corrections) {
+        const row = db
+          .prepare(
+            'SELECT raw_extractions_json,reasons_json FROM review_analyses WHERE run_id=? AND review_id=?',
+          )
+          .get(id, reviewId);
+        const reasons = [
+          ...new Set([...JSON.parse(row.reasons_json), ...outcome.reasons]),
+        ];
+        db.prepare(
+          'UPDATE review_analyses SET raw_extractions_json=?,reasons_json=? WHERE run_id=? AND review_id=?',
+        ).run(
+          JSON.stringify([
+            ...JSON.parse(row.raw_extractions_json),
+            ...outcome.raw_extractions,
+          ]),
+          JSON.stringify(reasons),
+          id,
+          reviewId,
+        );
+      }
       const summary = runSummary(db, runById(db, id));
       if (summary.needs_review_count || summary.failed_count)
         db.prepare(

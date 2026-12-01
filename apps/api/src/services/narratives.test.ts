@@ -417,6 +417,39 @@ it('SIMULATED actual Pi runtime: repairs one invalid quote, retains audit record
     f.close();
   }
 });
+it('SIMULATED: sends the exact invalid field back and uses the remaining request for a second format repair', async () => {
+  const f = await fixture();
+  try {
+    const unit = f.units.find((unit) => unit.userId === 'B')!;
+    const valid = JSON.stringify(
+      candidate('request', 'q2', '希望增加应用分身'),
+    );
+    const invalid = valid.replace('"quadruple_id"', '"quaduple_id"');
+    f.faux.setResponses(
+      [invalid, invalid, valid].map((text) => fauxAssistantMessage(text)),
+    );
+    const { result } = await generateNarrativeUnit(f.db, unit, {
+      client: f.client,
+    });
+    expect(result.status).toBe('accepted');
+    const calls = f.db
+      .prepare('SELECT payload_json FROM narrative_calls ORDER BY attempt')
+      .all() as { payload_json: string }[];
+    expect(calls).toHaveLength(3);
+    for (const row of calls.slice(1)) {
+      const input = JSON.parse(
+        JSON.parse(row.payload_json).visible_request.input,
+      );
+      expect(input.previous_output).toBe(invalid);
+      expect(input.field_errors.join(' ')).toContain(
+        'statements.0.fragments.0.quadruple_id',
+      );
+      expect(input.field_errors.join(' ')).toContain('quaduple_id');
+    }
+  } finally {
+    f.close();
+  }
+});
 it('SIMULATED actual Pi runtime: repeated unsupported claims become review items; no-evidence units make no requests', async () => {
   const f = await fixture();
   try {

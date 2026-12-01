@@ -14,10 +14,13 @@ import {
   productExtractionInputSchema,
   type Classification,
   type Quadruple,
-  type QuadrupleCandidate,
   type ExtractionVariant,
 } from '@reviewlens/contracts';
-import type { AnalysisResources } from './analysis-resources.js';
+import {
+  opinionRepairVersion,
+  opinionRepairSchema,
+  type AnalysisResources,
+} from './analysis-resources.js';
 import {
   modelReviewInput,
   normalizeReviewText,
@@ -27,10 +30,7 @@ import { validateAtos } from './validate-atos.js';
 
 import {
   applyGroundingDecision,
-  classificationPayload,
-  classifyWithProbabilities,
   groundingPayload,
-  issuesBeforeVerification,
   jevVersion,
   requestJev,
   type JevClient,
@@ -129,6 +129,8 @@ export async function analyzeReview(options: {
   extractionVariant?: ExtractionVariant;
   jev?: JevClient;
   simulated?: boolean;
+  archivedOpinions?: Quadruple[];
+  previouslyRepaired?: ReadonlySet<string>;
 }): Promise<ReviewAnalysis> {
   const { resources, client, signal } = options;
   const variant = options.extractionVariant ?? 'validated';
@@ -193,7 +195,8 @@ export async function analyzeReview(options: {
         client.model.contextWindow
     )
       throw new Error('INPUT_BUDGET_EXCEEDED');
-    const limit = jev && stage === 'verify' ? 5 : 4;
+    const limit =
+      stage === 'verify' ? 6 : version === opinionRepairVersion ? 5 : 4;
     while (true) {
       if (signal?.aborted) throw new Error('RUN_CANCELLED');
       if (requests >= limit) throw new Error('COMMENT_CALL_BUDGET_EXCEEDED');
@@ -340,29 +343,11 @@ export async function analyzeReview(options: {
       }
     }
   };
-  const decisionRequest = async (
-    stage: 'classify' | 'verify',
-    body: JevPayload,
-  ) => {
-    const version = jevVersion + '-' + stage;
-    const response = await request(
-      stage,
-      version,
-      JSON.stringify(body),
-      version,
-      body,
-    );
-    return {
-      scores: JSON.parse(response.text) as Record<string, number>,
-      id: response.id,
-      promptVersion: version,
-    };
-  };
   const structured = async <T>(
     stage: 'classify' | 'extract',
     schema: z.ZodType<T>,
     validate?: (output: T, callId: string) => string[],
-  ): Promise<DecodedOutput<T> & { beforeRepair?: DecodedOutput<T> }> => {
+  ): Promise<DecodedOutput<T>> => {
     const version = stage === 'classify' ? 'classify-v3' : 'extract-v3';
     const system = `${resources.prompts[version]!}\nJSON Schema:\n${JSON.stringify(z.toJSONSchema(schema))}\nTaxonomy:\n${JSON.stringify(resources.taxonomy)}`;
     const originalInput = JSON.stringify(modelReviewInput(context));
@@ -406,8 +391,7 @@ export async function analyzeReview(options: {
           id: output.id,
           promptVersion: currentVersion,
         };
-        if (!issues.length || corrections >= 1 || requests >= 4)
-          return { ...decoded, beforeRepair };
+        if (!issues.length || corrections >= 1 || requests >= 4) return decoded;
         beforeRepair = decoded;
       }
       if (beforeRepair && currentVersion !== version) return beforeRepair;
@@ -423,7 +407,138 @@ export async function analyzeReview(options: {
       });
     }
   };
+  // Preserve passing opinions and their extraction calls. Repair responses are
+  // indexed within this batch, never against the complete review.
+  const reviewPending = async (quads: Quadruple[], archived = false) => {
+    const pending = quads.filter(
+      (q) => q.status === 'needs_review' && !q.human_review,
+    );
+    if (!pending.length || variant !== 'validated') return;
+    const toRepair = pending.filter(
+      (q) =>
+        !archived ||
+        !(
+          q.prompt_version === opinionRepairVersion ||
+          options.previouslyRepaired?.has(q.quadruple_id)
+        ),
+    );
+    const eligible = pending.filter((q) => !toRepair.includes(q));
+    if (toRepair.length) {
+      const version = opinionRepairVersion;
+      const schema = opinionRepairSchema;
+      const system = [
+        resources.prompts['extract-v3'],
+        resources.prompts['repair-v3'],
+        '仅修改 previous_output 中的待复核项。每项返回一条四元组，带相同 repair_index。先核对原文，修正实际存在的问题。原文支持具体分类时保留该分类和引用，即使初检提示冲突；不要为了通过初检改成更宽的分类。',
+        JSON.stringify(z.toJSONSchema(schema)),
+        JSON.stringify(resources.taxonomy),
+      ].join('\n');
+      const input = JSON.stringify({
+        original_input: modelReviewInput(context),
+        previous_output: {
+          quadruples: toRepair.map((q, repair_index) => ({
+            repair_index,
+            aspect: q.aspect,
+            target: q.target,
+            opinion: q.opinion,
+            sentiment: q.sentiment,
+            normalized_aspect: q.normalized_aspect,
+            normalized_target: q.normalized_target,
+            aspect_resolution: q.aspect_resolution,
+            target_granularity: q.target_granularity,
+            evidence: q.evidence,
+          })),
+        },
+        reported_issues: toRepair.flatMap((q, i) =>
+          q.review_reasons.map((r) => i + ':' + r),
+        ),
+      });
+      const requestHash = createHash('sha256')
+        .update(JSON.stringify({ system, input }))
+        .digest('hex');
+      const saved = previous.find(
+        (c) =>
+          c.stage === 'extract' &&
+          c.request_hash === requestHash &&
+          c.status === 'succeeded',
+      );
+      try {
+        const answer = saved
+          ? { id: saved.model_call_id, text: saved.output_text }
+          : await request('extract', system, input, version);
+        let raw: unknown = answer.text;
+        try {
+          raw = decodeAnalysisJson(answer.text, 'extract');
+        } catch {
+          /* Keep the unsuccessful correction for audit. */
+        }
+        result.raw_extractions.push({ model_call_id: answer.id, output: raw });
+        const parsed = schema.safeParse(raw);
+        const byIndex = new Map<number, Quadruple>();
+        const duplicate = new Set<number>();
+        for (const row of parsed.data?.quadruples ?? []) {
+          const { repair_index, ...item } = row;
+          const idx = repair_index ?? (toRepair.length === 1 ? 0 : -1);
+          const original = toRepair[idx];
+          if (!original) continue;
+          if (byIndex.has(idx)) duplicate.add(idx);
+          const fixed = validateAtos(item, context, resources, {
+            runId: options.runId,
+            modelCallId: answer.id,
+            index: idx,
+            promptVersion: version,
+          });
+          byIndex.set(idx, { ...fixed, quadruple_id: original.quadruple_id });
+        }
+        for (const [idx, orig] of toRepair.entries()) {
+          const fixed = duplicate.has(idx) ? orig : (byIndex.get(idx) ?? orig);
+          quads[quads.indexOf(orig)] = fixed;
+          if (fixed.status === 'needs_review') eligible.push(fixed);
+        }
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        result.reasons.push(
+          err instanceof Error ? err.message : 'MODEL_REQUEST_FAILED',
+        );
+      }
+    }
+    if (jev && eligible.length) {
+      const version = jevVersion + '-verify';
+      const body = groundingPayload(context, eligible);
+      try {
+        const answer = await request(
+          'verify',
+          version,
+          JSON.stringify(body),
+          version,
+          body,
+        );
+        const scores = JSON.parse(answer.text) as Record<string, number>;
+        eligible.forEach((q, i) => {
+          quads[quads.indexOf(q)] = applyGroundingDecision(
+            q,
+            scores['opinion_' + i]!,
+            answer.id,
+            scores['aspect_' + i],
+          );
+        });
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        result.reasons.push(
+          err instanceof Error ? err.message : 'MODEL_REQUEST_FAILED',
+        );
+      }
+    }
+  };
   try {
+    if (options.archivedOpinions) {
+      result.quadruples = [...options.archivedOpinions];
+      await reviewPending(result.quadruples, true);
+      if (result.quadruples.some((q) => q.status === 'needs_review'))
+        result.reasons.push('ATOS_REQUIRES_REVIEW');
+      result.status = result.reasons.length ? 'needs_review' : 'accepted';
+      return result;
+    }
     if (context.focus.text.length > 8000)
       throw new Error('FOCAL_TEXT_TOO_LONG');
     if (!normalizeReviewText(context.focus.text)) {
@@ -450,25 +565,14 @@ export async function analyzeReview(options: {
       value.labels.some((label) =>
         ['defect', 'request', 'experience'].includes(label),
       );
-    const labelAnswer = jev
-      ? await decisionRequest('classify', classificationPayload(context))
-      : undefined;
-    const labels = labelAnswer && classifyWithProbabilities(labelAnswer.scores);
-    const classified =
-      labels && labelAnswer
-        ? {
-            value: labels,
-            id: labelAnswer.id,
-            promptVersion: labelAnswer.promptVersion,
-          }
-        : await structured(
-            'classify',
-            classificationCandidateSchema,
-            (value) =>
-              value.is_effective === hasOpinionLabel(value)
-                ? []
-                : ['CLASSIFICATION_LABEL_CONFLICT'],
-          );
+    const classified = await structured(
+      'classify',
+      classificationCandidateSchema,
+      (value) =>
+        value.is_effective === hasOpinionLabel(value)
+          ? []
+          : ['CLASSIFICATION_LABEL_CONFLICT'],
+    );
     const opinionLabel = hasOpinionLabel(classified.value);
     const inconsistent = classified.value.is_effective !== opinionLabel;
     result.classification = {
@@ -493,89 +597,26 @@ export async function analyzeReview(options: {
         variant === 'validated'
           ? productExtractionInputSchema
           : extractionCandidateSchema,
-        (value, callId) =>
+        (value) =>
           value.quadruples.length
-            ? value.quadruples.flatMap((item, index) => {
-                const quad = validateAtos(
-                  item,
-                  context,
-                  resources,
-                  { runId: options.runId, modelCallId: callId, index },
-                  variant === 'validated' ? 'model' : 'baseline',
-                );
-                return (
-                  jev ? issuesBeforeVerification(quad) : quad.review_reasons
-                ).map((reason) => `${index}:${reason}`);
-              })
+            ? []
             : ['CHECK_EMPTY_EXTRACTION_AFTER_EFFECTIVE_CLASSIFICATION'],
       );
-      const resolve = (
-        item: QuadrupleCandidate,
-        index: number,
-        source: DecodedOutput<unknown>,
-      ) =>
+      result.quadruples = extracted.value.quadruples.map((item, index) =>
         validateAtos(
           item,
           context,
           resources,
           {
             runId: options.runId,
-            modelCallId: source.id,
+            modelCallId: extracted.id,
             index,
-            promptVersion: source.promptVersion,
+            promptVersion: extracted.promptVersion,
           },
           variant === 'validated' ? 'model' : 'baseline',
-        );
-      const earlier = extracted.beforeRepair;
-      if (earlier && !extracted.value.quadruples.length) {
-        result.quadruples = earlier.value.quadruples.map((item, index) =>
-          resolve(item, index, earlier),
-        );
-      } else {
-        const key = (quad: Quadruple) =>
-          JSON.stringify([
-            quad.normalized_aspect ?? quad.aspect,
-            quad.normalized_target ?? quad.target,
-            quad.opinion,
-          ]);
-        const retained =
-          earlier?.value.quadruples.filter(
-            (item, index) =>
-              resolve(item, index, earlier).status === 'accepted',
-          ) ?? [];
-        const seen = new Set<string>();
-        for (const source of [
-          ...(earlier ? [{ ...earlier, value: { quadruples: retained } }] : []),
-          extracted,
-        ]) {
-          for (const item of source.value.quadruples) {
-            const quad = resolve(item, result.quadruples.length, source);
-            const tuple = key(quad);
-            if (earlier && seen.has(tuple)) continue;
-            seen.add(tuple);
-            result.quadruples.push(quad);
-            if (result.quadruples.length === 20) break;
-          }
-          if (result.quadruples.length === 20) break;
-        }
-      }
-      if (jev && result.quadruples.length) {
-        // Only publish candidates after the whole typed response has passed validation.
-        const candidates = result.quadruples;
-        result.quadruples = [];
-        const judgment = await decisionRequest(
-          'verify',
-          groundingPayload(context, candidates),
-        );
-        result.quadruples = candidates.map((quad, index) =>
-          applyGroundingDecision(
-            quad,
-            judgment.scores['opinion_' + index]!,
-            judgment.id,
-            judgment.scores['aspect_' + index],
-          ),
-        );
-      }
+        ),
+      );
+      await reviewPending(result.quadruples);
       if (!result.quadruples.length && variant !== 'validated')
         result.reasons.push('EFFECTIVE_WITHOUT_SUPPORTED_ATOS');
       if (result.quadruples.some((item) => item.status !== 'accepted'))

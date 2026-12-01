@@ -7,7 +7,7 @@ import {
   groundedValue,
   modelMatchesHint,
 } from './evidence-text.js';
-import { recoverGrounding } from './opinion-grounding.js';
+import { recoverGrounding, supportsCategory } from './opinion-grounding.js';
 import type {
   EvidenceCandidate,
   Quadruple,
@@ -109,6 +109,7 @@ export function validateAtos(
       context.focus,
       evidence,
       resources.taxonomy.aspects,
+      reasons,
       context.productTitles,
     );
   }
@@ -189,7 +190,11 @@ export function validateAtos(
       mode === 'model' &&
       candidate.aspect === null &&
       candidate.normalized_aspect &&
-      aspectSources.some((e) => e.source === 'review_text')
+      aspectSources.some(
+        (e) =>
+          e.source === 'review_text' &&
+          supportsCategory(candidate.normalized_aspect!, e.quote),
+      )
     )
   )
     reasons.push('CONTEXTUAL_ASPECT_NOT_IN_ANCESTOR');

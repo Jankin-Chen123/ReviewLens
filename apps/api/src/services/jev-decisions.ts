@@ -1,13 +1,9 @@
 import { z } from 'zod';
-import {
-  contentLabelSchema,
-  type ClassificationCandidate,
-  type Quadruple,
-} from '@reviewlens/contracts';
+import { type Quadruple } from '@reviewlens/contracts';
 import { productTitleInput, type ReviewContext } from './review-context.js';
 
 export const jevModel = 'jev-1.14.0';
-export const jevVersion = 'jev-decisions-v3';
+export const jevVersion = 'jev-post-repair-v1';
 type Question = {
   type: 'noul';
   instructions: string;
@@ -18,17 +14,6 @@ export type JevPayload = {
   state: object;
   questions: Record<string, Question>;
 };
-const labelQuestions = {
-  defect: '当前作者是否对手机的表现、故障或使用体验表达了不满？',
-  request: '当前作者是否希望新增或改善某项手机功能？',
-  experience:
-    '当前作者是否肯定或中性地描述了手机的使用体验？有关具体功能的简短评价也算。',
-  advertisement: '当前评论是否包含推广、引流或招揽购买的内容？',
-  invalid: '当前评论是否是乱码、无意义符号等没有可解读内容的文字？',
-  irrelevant:
-    '当前评论是否只是闲聊或其他与手机使用体验、问题和需求无关的内容？',
-} satisfies Record<ClassificationCandidate['labels'][number], string>;
-
 function state(context: ReviewContext) {
   const pick = (r: ReviewContext['focus']) => ({
     review_id: r.review_id,
@@ -41,41 +26,6 @@ function state(context: ReviewContext) {
     reply_context: context.ancestors.map(pick),
   };
 }
-export function classificationPayload(context: ReviewContext): JevPayload {
-  return {
-    model: jevModel,
-    state: state(context),
-    questions: Object.fromEntries(
-      Object.entries(labelQuestions).map(([key, instructions]) => [
-        key,
-        { type: 'noul', instructions },
-      ]),
-    ),
-  };
-}
-
-export function classifyWithProbabilities(
-  scores: Record<string, number>,
-): ClassificationCandidate | null {
-  const labels = contentLabelSchema.options.filter(
-    (label) => scores[label]! > 0.5,
-  );
-  const effective = labels.some((label) =>
-    ['defect', 'request', 'experience'].includes(label),
-  );
-  const selected = effective
-    ? labels.filter((label) => label !== 'invalid' && label !== 'irrelevant')
-    : labels;
-  if (!selected.length) return null;
-  return {
-    labels: selected,
-    is_effective: effective,
-    reason: effective
-      ? '当前评论包含手机体验、问题或需求。'
-      : '当前评论未识别出可提取的手机观点。',
-  };
-}
-
 function opinionQuotes(quad: Quadruple) {
   return quad.evidence.flatMap((e) =>
     e.field === 'opinion' &&
@@ -145,18 +95,6 @@ function aspectQuote(quad: Quadruple) {
   };
 }
 
-// Only format or evidence issues require another extraction. Jev can adjudicate
-// a category proposed from a locatable buyer quotation in the verification call.
-export function issuesBeforeVerification(quad: Quadruple) {
-  const implicitCitation = aspectQuote(quad);
-  return quad.review_reasons.filter(
-    (reason) =>
-      reason !== 'OPINION_NOT_IN_FOCUS_EVIDENCE' &&
-      reason !== 'SENTIMENT_NOT_IN_FOCUS_EVIDENCE' &&
-      !(implicitCitation && aspectEvidenceIssues.has(reason)),
-  );
-}
-
 export function groundingPayload(
   context: ReviewContext,
   quads: Quadruple[],
@@ -196,6 +134,7 @@ export function groundingPayload(
             instructions:
               '结合当前作者的整条评论，引用的评价原句能否支持这项判断？' +
               JSON.stringify({
+                待核对原因: quad.review_reasons,
                 评价原句: opinionQuotes(quad),
                 证据: quad.evidence,
                 功能: quad.normalized_aspect ?? quad.aspect,
@@ -224,6 +163,10 @@ export function applyGroundingDecision(
   aspectProbability?: number,
 ): Quadruple {
   const reasons = new Set(quad.review_reasons);
+  // A new decision supersedes a previous Jev score in an archived review.
+  reasons.delete('JEV_OPINION_INCONCLUSIVE');
+  reasons.delete('OPINION_UNSUPPORTED_BY_REVIEW');
+  reasons.delete('ASPECT_QUOTE_INCONCLUSIVE');
   let opinion = quad.opinion;
   const evidence = [...quad.evidence];
   const citations = evidence.filter((e) => e.field === 'opinion');
@@ -247,6 +190,13 @@ export function applyGroundingDecision(
     ) {
       evidence.push({ ...quote, field: 'sentiment' });
     }
+  }
+  if (probability > 0.7) {
+    reasons.delete('TARGET_HINT_CONFLICTS_WITH_OPINION');
+    reasons.delete('SENTIMENT_CONTRADICTS_OPINION');
+    reasons.delete('OPINION_OMITS_NEGATION');
+    if (aspectProbability !== undefined && aspectProbability > 0.7)
+      reasons.delete('ASPECT_CATEGORY_UNSUPPORTED');
   }
   const cite =
     aspectProbability !== undefined &&
