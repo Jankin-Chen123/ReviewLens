@@ -31,3 +31,11 @@ __pycache__/
 .venv/
 .DS_Store
 Thumbs.db
+.pytest_cache/
+.ruff_cache/
+
+# Local workspaces used to produce the promotional video
+/product-assets/Vedio/reviewlens-*/
+
+# Working copies of the course presentation
+/output/ReviewLens-课程答辩-*.pptx
