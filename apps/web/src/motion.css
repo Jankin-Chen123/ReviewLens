@@ -1,0 +1,41 @@
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-nav-item:not(:focus-visible)::before,
+  .ant-tabs-tab:not(:has(:focus-visible))::before {
+    transition: opacity var(--feedback-duration) var(--ease-out);
+  }
+
+  :is(.workspace, .ant-drawer) :is(button, a).ant-btn-variant-solid {
+    transition: transform var(--feedback-duration) var(--ease-out);
+  }
+
+  :is(.workspace, .ant-drawer)
+    .ant-btn-variant-solid:active:not(
+      :disabled,
+      [aria-disabled='true'],
+      .ant-btn-loading,
+      :focus-visible
+    ) {
+    transform: scale(0.97);
+  }
+
+  .review-entry-head button:not(:focus-visible) .review-entry-chevron {
+    transition: transform var(--feedback-duration) var(--ease-out);
+  }
+
+  .review-entry:not(:has(.review-entry-head button:focus-visible))
+    .inline-source,
+  .import-complete {
+    transition: opacity var(--reveal-duration) var(--ease-out);
+
+    @starting-style {
+      opacity: 0.65;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ant-spin .ant-spin-dot-holder,
+  .ant-spin .ant-spin-dot-item {
+    animation: none;
+  }
+}

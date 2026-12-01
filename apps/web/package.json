@@ -1,0 +1,20 @@
+{
+  "name": "@reviewlens/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "@reviewlens/contracts": "0.1.0",
+    "antd": "6.7.0",
+    "echarts": "6.1.0",
+    "echarts-gl": "2.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
+  }
+}

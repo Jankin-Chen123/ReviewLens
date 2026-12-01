@@ -23,6 +23,8 @@ runs/
 
 # Local caches and temporary files
 .cache/
+.playwright-cli/
+output/playwright/
 tmp/
 __pycache__/
 *.py[cod]

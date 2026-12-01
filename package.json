@@ -1,0 +1,49 @@
+{
+  "name": "reviewlens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run build -w @reviewlens/contracts && concurrently -k \"npm run dev -w @reviewlens/api\" \"npm run dev -w @reviewlens/web\"",
+    "build": "npm run build -w @reviewlens/contracts && npm run build -w @reviewlens/api && npm run build -w @reviewlens/web",
+    "start": "node --env-file-if-exists=.env apps/api/dist/index.js",
+    "typecheck": "npm run build -w @reviewlens/contracts && npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "test:analytics": "uv run --project workers/analytics --frozen pytest workers/analytics/tests",
+    "test:e2e:jd": "npm run build && node tests/e2e/jd-collection.mjs",
+    "test:e2e": "npm run build && node scripts/test-e2e.mjs",
+    "lint": "eslint . && uv run --project workers/analytics --frozen ruff check workers/analytics",
+    "format:check": "prettier --check .",
+    "format": "prettier --write .",
+    "mock:generate": "tsx scripts/generate-mock.ts",
+    "prepare:diaasq": "tsx scripts/prepare-diaasq.ts",
+    "check:models": "tsx --env-file=.env scripts/check-models.ts",
+    "evaluate": "node --env-file-if-exists=.env scripts/evaluate.mjs"
+  },
+  "overrides": {
+    "minimatch": "11.0.3"
+  },
+  "devDependencies": {
+    "@playwright/cli": "0.1.24",
+    "@types/better-sqlite3": "7.6.13",
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "concurrently": "9.2.5",
+    "eslint": "10.14.0",
+    "prettier": "3.9.10",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.2",
+    "vite": "7.3.8",
+    "vitest": "5.1.0"
+  }
+}

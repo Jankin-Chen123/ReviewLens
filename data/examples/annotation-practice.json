@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.0.0",
+  "dataset": {
+    "name": "标注入门练习（4条合成评论，非正式数据）",
+    "source": "synthetic-annotation-practice",
+    "is_mock": true,
+    "collected_at": null
+  },
+  "reviews": [
+    {
+      "review_id": "practice-a",
+      "user_id": "practice-user-a",
+      "text": "小米15拍照清晰，但续航不够一天。",
+      "target_hint": null,
+      "created_at": null,
+      "reply_to": null,
+      "thread_id": "practice-thread-1",
+      "source_url": null,
+      "metadata": {}
+    },
+    {
+      "review_id": "practice-b",
+      "user_id": "practice-user-b",
+      "text": "我这台拍照模糊。",
+      "target_hint": null,
+      "created_at": null,
+      "reply_to": "practice-a",
+      "thread_id": "practice-thread-1",
+      "source_url": null,
+      "metadata": {}
+    },
+    {
+      "review_id": "practice-c",
+      "user_id": null,
+      "text": "希望增加应用分身。",
+      "target_hint": "小米15",
+      "created_at": null,
+      "reply_to": null,
+      "thread_id": "practice-thread-2",
+      "source_url": null,
+      "metadata": {}
+    },
+    {
+      "review_id": "practice-d",
+      "user_id": null,
+      "text": "路过。",
+      "target_hint": null,
+      "created_at": null,
+      "reply_to": null,
+      "thread_id": "practice-thread-3",
+      "source_url": null,
+      "metadata": {}
+    }
+  ]
+}

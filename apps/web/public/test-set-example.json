@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0.0",
+  "dataset": {
+    "name": "手机评论测试集示例",
+    "source": "示例",
+    "is_mock": true
+  },
+  "reviews": [
+    {
+      "review_id": "review-1",
+      "user_id": "user-1",
+      "text": "小米15拍照清晰。",
+      "answer": [
+        {
+          "aspect": "拍照",
+          "target": "小米15",
+          "opinion": "清晰",
+          "sentiment": "positive"
+        }
+      ]
+    },
+    {
+      "review_id": "review-2",
+      "reply_to": "review-1",
+      "user_id": "user-2",
+      "text": "谢谢分享。",
+      "answer": []
+    }
+  ]
+}

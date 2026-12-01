@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0.0",
+  "dataset": {
+    "name": "E2E 合成评论（非人工评测）",
+    "source": "mock",
+    "is_mock": true,
+    "collected_at": null
+  },
+  "reviews": [
+    {
+      "review_id": "e2e-camera",
+      "user_id": "synthetic-user-a",
+      "text": "📱小米15拍照清晰。",
+      "target_hint": "小米15",
+      "thread_id": "synthetic-thread",
+      "metadata": { "synthetic": true }
+    },
+    {
+      "review_id": "e2e-reply",
+      "user_id": "synthetic-user-b",
+      "text": "我这台小米15拍照模糊。",
+      "target_hint": "小米15",
+      "reply_to": "e2e-camera",
+      "thread_id": "synthetic-thread",
+      "metadata": { "synthetic": true }
+    },
+    {
+      "review_id": "e2e-request",
+      "user_id": null,
+      "text": "希望小米15增加应用分身。",
+      "target_hint": "小米15",
+      "metadata": { "synthetic": true }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+package-lock.json
+uv.lock
+data/
+outputs/
+output/playwright/
+.playwright-cli/
+.cache/
+workers/analytics/.venv/
+AGENTS.md
+README.md
+docs/

@@ -1,0 +1,64 @@
+{
+  "version": "taxonomy-v2",
+  "aspects": [
+    "拍照",
+    "夜景拍摄",
+    "视频拍摄",
+    "续航",
+    "充电",
+    "散热",
+    "屏幕显示",
+    "性能",
+    "系统功能",
+    "消息通知",
+    "音频",
+    "震动",
+    "重量手感",
+    "导航定位",
+    "信号与网络",
+    "外观与设计",
+    "整体体验"
+  ],
+  "target_aliases": [
+    {
+      "canonical": "小米15",
+      "granularity": "model",
+      "aliases": ["小米15", "小米 15", "Xiaomi 15"]
+    },
+    {
+      "canonical": "iPhone 15",
+      "granularity": "model",
+      "aliases": ["iPhone 15", "iPhone15", "苹果15"]
+    },
+    {
+      "canonical": "小米",
+      "granularity": "brand",
+      "aliases": ["小米", "Xiaomi"]
+    },
+    {
+      "canonical": "苹果",
+      "granularity": "brand",
+      "aliases": ["苹果", "Apple"]
+    },
+    {
+      "canonical": "模拟手机 A",
+      "granularity": "model",
+      "aliases": ["模拟手机 A"]
+    },
+    {
+      "canonical": "模拟手机 B",
+      "granularity": "model",
+      "aliases": ["模拟手机 B"]
+    },
+    {
+      "canonical": "模拟手机 C",
+      "granularity": "model",
+      "aliases": ["模拟手机 C"]
+    },
+    {
+      "canonical": "模拟手机 D",
+      "granularity": "model",
+      "aliases": ["模拟手机 D"]
+    }
+  ]
+}
