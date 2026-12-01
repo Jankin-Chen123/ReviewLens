@@ -30,7 +30,9 @@ import {
   classificationPayload,
   classifyWithProbabilities,
   groundingPayload,
+  issuesBeforeVerification,
   jevVersion,
+  requestJev,
   type JevClient,
   type JevPayload,
 } from './jev-decisions.js';
@@ -126,10 +128,14 @@ export async function analyzeReview(options: {
   previousCalls?: ModelCallRecord[];
   extractionVariant?: ExtractionVariant;
   jev?: JevClient;
+  simulated?: boolean;
 }): Promise<ReviewAnalysis> {
   const { resources, client, signal } = options;
   const variant = options.extractionVariant ?? 'validated';
-  const jev = variant === 'validated' ? options.jev : undefined;
+  const jev =
+    variant === 'validated'
+      ? (options.jev ?? (options.simulated ? undefined : requestJev))
+      : undefined;
   const context: ReviewContext =
     variant === 'focus_only'
       ? {
@@ -489,28 +495,18 @@ export async function analyzeReview(options: {
           : extractionCandidateSchema,
         (value, callId) =>
           value.quadruples.length
-            ? value.quadruples.flatMap((item, index) =>
-                validateAtos(
+            ? value.quadruples.flatMap((item, index) => {
+                const quad = validateAtos(
                   item,
                   context,
                   resources,
-                  {
-                    runId: options.runId,
-                    modelCallId: callId,
-                    index,
-                  },
+                  { runId: options.runId, modelCallId: callId, index },
                   variant === 'validated' ? 'model' : 'baseline',
-                )
-                  .review_reasons.filter(
-                    (reason) =>
-                      !jev ||
-                      ![
-                        'OPINION_NOT_IN_FOCUS_EVIDENCE',
-                        'SENTIMENT_NOT_IN_FOCUS_EVIDENCE',
-                      ].includes(reason),
-                  )
-                  .map((reason) => `${index}:${reason}`),
-              )
+                );
+                return (
+                  jev ? issuesBeforeVerification(quad) : quad.review_reasons
+                ).map((reason) => `${index}:${reason}`);
+              })
             : ['CHECK_EMPTY_EXTRACTION_AFTER_EFFECTIVE_CLASSIFICATION'],
       );
       const resolve = (
@@ -576,6 +572,7 @@ export async function analyzeReview(options: {
             quad,
             judgment.scores['opinion_' + index]!,
             judgment.id,
+            judgment.scores['aspect_' + index],
           ),
         );
       }

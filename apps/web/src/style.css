@@ -1330,9 +1330,10 @@ button.run-tally:not(:disabled):hover span {
   list-style: none;
 }
 .quote-list li {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 2px 10px;
   padding: 7px 0;
   border-top: 1px solid var(--line);
 }
@@ -1357,9 +1358,42 @@ button.run-tally:not(:disabled):hover span {
 .opinion-text small:empty {
   display: none;
 }
-.opinion-text .review-notice {
-  flex-basis: 100%;
-  margin-top: 2px;
+.quote-list li > .review-notice {
+  grid-column: 2 / -1;
+  margin: 0;
+}
+.opinion-review-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.opinion-review-actions .ant-btn {
+  height: 28px;
+  padding-inline: 6px;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.opinion-review-actions .anticon {
+  font-size: 12px;
+}
+.opinion-review-actions
+  .opinion-review-approve:not(:disabled):is(:hover, :focus-visible) {
+  color: var(--accent);
+  background: var(--tint);
+}
+.opinion-review-actions
+  .opinion-review-reject:not(:disabled):is(:hover, :focus-visible) {
+  color: #a34b50;
+  background: #fbf0f0;
+  --focus-color: #a34b50;
+}
+.opinion-review-actions .ant-btn:disabled {
+  color: #a5adbb;
 }
 .feeling {
   flex: none;
@@ -2144,6 +2178,10 @@ button.run-tally:not(:disabled):hover span {
 }
 
 @media (max-width: 480px) {
+  .opinion-review-actions {
+    flex-direction: column;
+  }
+
   .score-counts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2193,6 +2231,7 @@ button.run-tally:not(:disabled):hover span {
 }
 
 @media (pointer: coarse) {
+  .opinion-review-actions .ant-btn,
   .library-actions .ant-btn,
   .review-entry-head > .ant-btn,
   .result-card .ant-tabs-tab,

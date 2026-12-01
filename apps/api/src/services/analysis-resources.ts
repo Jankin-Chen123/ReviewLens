@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { targetGranularitySchema } from '@reviewlens/contracts';
 import { projectRoot } from '../config/environment.js';
-export const validationVersion = 'opinion-grounding-v5';
+export const validationVersion = 'opinion-grounding-v8';
 
 const taxonomySchema = z.strictObject({
   version: z.string(),

@@ -111,8 +111,20 @@ describe('offline simulated ATOS provenance', () => {
       review_id: 'focus',
       quote: '并不清晰',
     };
+    const recoveredOpinion = validateAtos(input, context, resources, identity);
+    expect(recoveredOpinion.status).toBe('accepted');
+    expect(recoveredOpinion.evidence).toContainEqual({
+      ...input.evidence[1],
+      start: 4,
+      end: 8,
+    });
     expect(
-      validateAtos(input, context, resources, identity).review_reasons,
+      validateAtos(
+        { ...input, evidence: [input.evidence[1]] },
+        context,
+        resources,
+        identity,
+      ).review_reasons,
     ).toContain('AMBIGUOUS_EVIDENCE_QUOTE');
     input.evidence[1] = {
       field: 'opinion',
@@ -332,6 +344,80 @@ describe('product evidence recovery', () => {
     input.target = title;
     expect(validate().review_reasons).toContain('TARGET_RAW_UNSUPPORTED');
   });
+  it('defaults an implicit current phone to the purchased variant with verifiable metadata', () => {
+    const title = 'HUAWEI Pura 80 丝绒白',
+      spec = 'HUAWEI Pura 80 Pro 丝绒绿 12GB+1TB';
+    const fields = {
+      brand: 'HUAWEI',
+      model: 'HUAWEI Pura 80',
+      color: null,
+      ram: null,
+      storage: null,
+      operating_system: null,
+      chipset: null,
+      selling_points: [],
+    };
+    const titles = new Map([
+      [title, fields],
+      [spec, { ...fields, model: 'HUAWEI Pura 80 Pro' }],
+    ]);
+    const review = reviewSchema.parse({
+      review_id: 'focus',
+      text: '这款手机的丝绒质感显得很高级',
+      target_hint: title,
+      metadata: { purchase_spec: spec },
+    });
+    const ctx = {
+      focus: review,
+      ancestors: [],
+      warnings: [],
+      productTitles: titles,
+    };
+    const input: QuadrupleCandidate = {
+      ...candidate(),
+      aspect: null,
+      normalized_aspect: '整体体验',
+      aspect_resolution: 'implicit',
+      target: null,
+      normalized_target: null,
+      target_granularity: 'unknown',
+      opinion: '显得很高级',
+      sentiment: 'positive',
+      evidence: [],
+    };
+    const check = () => validateAtos(input, ctx, resources, identity);
+    expect(check()).toMatchObject({
+      status: 'accepted',
+      target: 'HUAWEI Pura 80 Pro',
+      normalized_target: 'HUAWEI Pura 80 Pro',
+      evidence: expect.arrayContaining([
+        expect.objectContaining({
+          source: 'review_metadata',
+          path: 'metadata.purchase_spec',
+          value: spec,
+        }),
+      ]),
+    });
+    review.metadata.purchase_spec = '丝绒绿 12GB+1TB';
+    expect(check()).toMatchObject({
+      target: fields.model,
+      evidence: expect.arrayContaining([
+        expect.objectContaining({ path: 'target_hint', value: title }),
+      ]),
+    });
+    review.text = '之前的 Mate 30 显得很高级';
+    expect(check().target).toBeNull();
+    input.target = 'Mate 30';
+    input.evidence = [
+      {
+        field: 'target',
+        source: 'review_text',
+        review_id: 'focus',
+        quote: review.text,
+      },
+    ];
+    expect(check()).toMatchObject({ target: 'Mate 30' });
+  });
   it('grounds the complete model in the original JD title, including distinct model editions', () => {
     for (const suffix of ['', ' Pro', ' Pro Max']) {
       const target = 'HUAWEI Mate 80' + suffix;
@@ -351,27 +437,24 @@ describe('product evidence recovery', () => {
       ).toContain('TARGET_RAW_UNSUPPORTED');
     }
   });
-  it('keeps a comparison with the old device under review even with an exact product title citation', () => {
+  it('uses the current author when its citation names the feature and no ancestor was supplied', () => {
+    const text = '网络不好，游戏延迟高';
     expect(
-      check(
-        '我之前的 Mate 60 更轻',
-        {
-          opinion: '更轻',
-          target: 'HUAWEI Mate 80',
-          normalized_aspect: null,
-          evidence: [
-            {
-              field: 'target',
-              source: 'review_metadata',
-              review_id: 'focus',
-              path: 'target_hint',
-              value: mateTitle,
-            },
-          ],
-        },
-        mateTitle,
-      ).review_reasons,
-    ).toContain('TARGET_HINT_CONFLICTS_WITH_OPINION');
+      check(text, {
+        aspect: '网络',
+        normalized_aspect: '信号与网络',
+        aspect_resolution: 'contextual',
+        opinion: '游戏延迟高',
+        evidence: [
+          {
+            field: 'aspect',
+            source: 'review_text',
+            review_id: 'focus',
+            quote: text,
+          },
+        ],
+      }),
+    ).toMatchObject({ status: 'accepted', aspect_resolution: 'explicit' });
   });
   it.each([
     ['性能强劲', '性能'],
@@ -401,52 +484,13 @@ describe('product evidence recovery', () => {
       });
     },
   );
-  it('sends invented claims, wrong categories, lost negation and reversed sentiment to review', () => {
-    expect(check('性能强劲', { opinion: '充电只用十分钟' }).status).toBe(
-      'needs_review',
-    );
-    expect(check('性能强劲', { normalized_aspect: '续航' }).status).toBe(
-      'needs_review',
-    );
+  it('retains unresolved quotation and target evidence for review', () => {
     expect(
-      check('不错', {
-        normalized_aspect: '续航',
-        aspect_resolution: 'implicit',
-        evidence: [
-          {
-            field: 'aspect',
-            source: 'review_text',
-            review_id: 'focus',
-            quote: '不错',
-          },
-        ],
-      }).status,
-    ).toBe('needs_review');
+      check('性能强劲', { opinion: '充电只用十分钟' }).review_reasons,
+    ).toContain('OPINION_NOT_IN_FOCUS_EVIDENCE');
     expect(
-      check('性能强劲', { sentiment: 'negative' }).review_reasons,
-    ).toContain('SENTIMENT_CONTRADICTS_OPINION');
-    expect(
-      check('用起来不方便', { opinion: '方便', normalized_aspect: '整体体验' })
-        .review_reasons,
-    ).toContain('OPINION_OMITS_NEGATION');
-    expect(check('性能强劲', { target: 'vivo Y600 Ultra' }).status).toBe(
-      'needs_review',
-    );
-    expect(
-      check('之前的手机很流畅', {
-        opinion: '很流畅',
-        target: 'vivo Y600 Pro',
-        evidence: [
-          {
-            field: 'target',
-            source: 'review_metadata',
-            review_id: 'focus',
-            path: 'target_hint',
-            value: 'vivo Y600Pro 8GB+128GB 浮光金',
-          },
-        ],
-      }).review_reasons,
-    ).toContain('TARGET_HINT_CONFLICTS_WITH_OPINION');
+      check('性能强劲', { target: 'vivo Y600 Ultra' }).review_reasons,
+    ).toContain('TARGET_RAW_UNSUPPORTED');
     expect(check('包装不错', { normalized_aspect: null })).toMatchObject({
       status: 'accepted',
       normalized_aspect: null,

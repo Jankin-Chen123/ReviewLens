@@ -31,14 +31,16 @@ export function registerJdCollection(
     if (!parsed.success)
       return fail(
         400,
-        '请输入京东电脑端商品链接或数字编号，采集条数须为 1 至 200。',
+        parsed.error.issues.some((issue) => issue.path[0] === 'product')
+          ? '请输入京东电脑端商品链接或数字编号。'
+          : '请选择一种采集方式，各项须为非负整数，合计须为 1 至 200 条。',
       );
     if (collecting) return fail(409, '已有京东采集正在进行，请稍后再试。');
     collecting = true;
     try {
       const { file, reason } = await collectJdProduct(
         parsed.data.product,
-        parsed.data.limit,
+        parsed.data.quotas ?? parsed.data.limit ?? 40,
       );
       const preview = await previewFile({
         format: 'json',

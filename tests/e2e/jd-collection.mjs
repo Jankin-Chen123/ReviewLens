@@ -20,6 +20,23 @@ const card = (text, spec) => `<article class="jdc-pc-rate-card">
   <span class="jdc-pc-rate-card-main-desc">${text}</span><p>商家：模拟回复</p></article>`;
 const first = card('模拟评论一', '黑色 8+128');
 const second = card('模拟评论二', '蓝色 12+256');
+const categoryHtml = `<meta charset="utf-8"><title>分类测试手机</title>
+<section id="rateList"><div class="jdc-page-overlay"><div class="tags">
+${['全部', '好评', '中评', '差评'].map((label, i) => `<button class="${i ? '' : 'tag-active'}"><span class="tag-name">${label}</span><span class="tag-comment">${i ? '8' : '99%好评'}</span></button>`).join('')}
+</div><div class="rateListContainer">${first}${card('全部分类的旧评论', '')}</div></div></section>
+<script>
+const lists = ${JSON.stringify({
+  好评: first + first + second,
+  中评: card('模拟中评', ''),
+  差评: card('模拟差评', '') + second,
+})};
+document.querySelector('.tags').onclick = (event) => {
+  const tab = event.target.closest('button');
+  document.querySelector('.tag-active').classList.remove('tag-active');
+  tab.classList.add('tag-active');
+  setTimeout(() => { document.querySelector('.rateListContainer').innerHTML = lists[tab.firstChild.textContent]; }, 250);
+};
+</script>`;
 const html = `<meta charset="utf-8"><title>离线测试手机【行情】-京东</title>
 <button onclick="document.querySelector('#rateList').hidden=false">全部评价</button>
 <section id="rateList" hidden><div class="rateListContainer" style="height:100px;overflow:auto">
@@ -40,6 +57,11 @@ try {
         return route.fulfill({
           contentType: 'text/html;charset=utf-8',
           body: html,
+        });
+      if (url === 'https://item.jd.com/12346.html')
+        return route.fulfill({
+          contentType: 'text/html;charset=utf-8',
+          body: categoryHtml,
         });
       if (url === 'https://item.jd.com/999.html')
         return route.fulfill({
@@ -102,6 +124,56 @@ try {
   assert.match((await post('999')).json().error.message, /限制/);
   assert.equal((await app.inject('/api/datasets')).json().data.total, 1);
   assert.match((await post('998')).json().error.message, /限制/);
+  await page.getByRole('button', { name: '采集京东评论', exact: true }).click();
+  await page.getByLabel('京东手机商品链接或编号').fill('12346');
+  await page.getByText('按好中差评', { exact: true }).click();
+  await page.getByLabel('好评', { exact: true }).fill('2');
+  await page.getByLabel('中评', { exact: true }).fill('0');
+  await page.getByLabel('差评', { exact: true }).fill('200');
+  const start = page.getByRole('button', { name: '开始采集' });
+  assert.ok(await start.isDisabled());
+  await page.getByLabel('差评', { exact: true }).fill('2');
+  await start.click();
+  await page.getByText('已采集并保存 3 条评论').waitFor();
+  await page.getByText('好评 2/2，差评 1/2（页面未再加载新评论）').waitFor();
+  const categorized = (await app.inject('/api/datasets'))
+    .json()
+    .data.items.find((row) => row.name.includes('分类测试手机'));
+  const categorizedRows = (
+    await app.inject('/api/datasets/' + categorized.dataset_id + '/reviews')
+  ).json().data.items;
+  assert.deepEqual(
+    categorizedRows.map((r) => [r.text, r.metadata.jd_review_category]),
+    [
+      ['模拟评论一', 'positive'],
+      ['模拟评论二', 'positive'],
+      ['模拟差评', 'negative'],
+    ],
+  );
+  const byCategory = (product, quotas, options) =>
+    app.inject({
+      method: 'POST',
+      url: '/api/datasets/collect/jd',
+      payload: { product, quotas, ...options },
+    });
+  const neutralOnly = { positive: 0, neutral: 1, negative: 0 };
+  const neutral = (await byCategory('12346', neutralOnly)).json().data;
+  assert.equal(neutral.collection_note, '中评 1/1');
+  assert.equal(neutral.reviews[0].metadata.jd_review_category, 'neutral');
+  const missing = await byCategory('12345', neutralOnly);
+  assert.equal(missing.statusCode, 422);
+  assert.match(missing.json().error.message, /中评 0\/1.*未提供/);
+  for (const quotas of [
+    { ...neutralOnly, neutral: 0 },
+    { ...neutralOnly, positive: -1 },
+    { ...neutralOnly, neutral: 0.5 },
+    { ...neutralOnly, negative: 200 },
+  ])
+    assert.equal((await byCategory('12346', quotas)).statusCode, 400);
+  assert.equal(
+    (await byCategory('12346', neutralOnly, { limit: 40 })).statusCode,
+    400,
+  );
   const exported = {
     platform: '京东',
     productId: '12345',

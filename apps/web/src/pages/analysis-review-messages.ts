@@ -9,6 +9,7 @@ export function opinionReviewMessage(
   const citedTitle = quad.evidence.find(
     (e) =>
       e.source === 'review_metadata' &&
+      e.path === 'target_hint' &&
       e.field === 'target' &&
       e.review_id === quad.review_id,
   );
@@ -19,9 +20,10 @@ export function opinionReviewMessage(
     'ASPECT_EVIDENCE_REQUIRED',
   );
   const missingSource = category
-    ? `模型把这条观点归为“${category}”，但没有标出支持这个分类的原文`
+    ? `功能分类“${category}”仍缺少已核实的原文依据`
     : '模型没有标出能说明这条观点在评价什么的原文';
   const messages: Record<string, string> = {
+    ASPECT_QUOTE_INCONCLUSIVE: `Jev 对“${quad.opinion}”归入“${category}”的依据给出了较低的支持度`,
     SENTIMENT_CONTRADICTS_OPINION: '模型给出的褒贬方向与作者的原话相反',
     OPINION_OMITS_NEGATION:
       '模型截取观点时漏掉了前面的否定词，可能把意思读反了',
@@ -40,7 +42,7 @@ export function opinionReviewMessage(
       : '模型用上文判断了功能，但引用的上文对不上',
     ASPECT_RAW_UNSUPPORTED: missingAspect
       ? missingSource
-      : '模型提取的功能名称在它引用的片段里找不到',
+      : `功能原词“${quad.aspect}”与引用的原话对不上，请核对具体用词和分类`,
     ASPECT_UNRESOLVED: !quad.normalized_aspect
       ? '模型还没确定这条观点在评价哪项功能'
       : missingAspect
@@ -73,6 +75,16 @@ export function opinionReviewMessage(
       quad.review_reasons
         .filter(
           (code) =>
+            !(
+              quad.review_reasons.includes('ASPECT_QUOTE_INCONCLUSIVE') &&
+              [
+                'ASPECT_EVIDENCE_REQUIRED',
+                'IMPLICIT_ASPECT_NOT_IN_FOCUS',
+                'ASPECT_RAW_UNSUPPORTED',
+                'EXPLICIT_ASPECT_NOT_IN_FOCUS',
+                'IMPLICIT_ASPECT_MUST_HAVE_NULL_RAW',
+              ].includes(code)
+            ) &&
             !(
               quad.review_reasons.includes('OPINION_UNSUPPORTED_BY_REVIEW') &&
               [

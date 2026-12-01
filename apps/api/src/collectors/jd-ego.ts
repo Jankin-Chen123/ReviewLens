@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { jdQuotasSchema, type JdCollectionPlan } from '@reviewlens/contracts';
 import { projectRoot } from '../config/environment.js';
 
 const run = promisify(execFile);
@@ -22,6 +23,7 @@ const response = z.union([
             text: z.string(),
             time: z.string(),
             spec: z.string(),
+            category: z.enum(['positive', 'neutral', 'negative']).optional(),
           }),
         )
         .max(200),
@@ -29,12 +31,11 @@ const response = z.union([
   }),
 ]);
 
-export async function collectWithEgo(sku: string, limit: number) {
+export async function collectWithEgo(sku: string, plan: JdCollectionPlan) {
   if (
     !/^\d{1,20}$/.test(sku) ||
-    !Number.isInteger(limit) ||
-    limit < 1 ||
-    limit > 200
+    !z.union([z.number().int().min(1).max(200), jdQuotasSchema]).safeParse(plan)
+      .success
   )
     throw new Error('采集参数无效。');
   const directory = await mkdtemp(join(tmpdir(), 'reviewlens-jd-'));
@@ -47,7 +48,7 @@ export async function collectWithEgo(sku: string, limit: number) {
       'await (await import(' +
       JSON.stringify(moduleUrl) +
       ')).collect(' +
-      [sku, limit, resultFile].map((value) => JSON.stringify(value)).join(',') +
+      [sku, plan, resultFile].map((value) => JSON.stringify(value)).join(',') +
       ')';
     const env = Object.fromEntries(
       Object.entries(process.env).filter(([key]) =>
@@ -60,7 +61,10 @@ export async function collectWithEgo(sku: string, limit: number) {
       await run('ego-browser', ['nodejs', '-e', script], {
         env,
         windowsHide: true,
-        timeout: 210_000,
+        timeout:
+          typeof plan === 'number'
+            ? 210_000
+            : 90_000 + Object.values(plan).filter(Boolean).length * 135_000,
         maxBuffer: 256 * 1024,
         encoding: 'utf8',
       });

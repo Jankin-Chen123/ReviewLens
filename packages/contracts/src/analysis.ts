@@ -54,7 +54,7 @@ export const metadataEvidenceSchema = z.strictObject({
   field: z.literal('target'),
   source: z.literal('review_metadata'),
   review_id: z.string().min(1),
-  path: z.literal('target_hint'),
+  path: z.enum(['target_hint', 'metadata.purchase_spec']),
   value: z.string().min(1),
 });
 export const evidenceCandidateSchema = z.discriminatedUnion('source', [
@@ -90,6 +90,11 @@ export const productExtractionInputSchema = extractionCandidateSchema.extend({
   quadruples: z
     .array(
       quadrupleCandidateSchema.extend({
+        normalized_target: z
+          .string()
+          .trim()
+          .nullable()
+          .overwrite((value) => value || null),
         evidence: z.array(evidenceCandidateSchema).max(24).default([]),
       }),
     )
@@ -108,6 +113,7 @@ export const quadrupleSchema = quadrupleCandidateSchema
     human_review: z
       .object({
         confirmed_at: z.iso.datetime(),
+        decision: z.enum(['accepted', 'rejected']).optional(),
         previous_reasons: z.array(z.string()),
       })
       .optional(),

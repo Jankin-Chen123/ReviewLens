@@ -2,11 +2,11 @@ import type Database from 'better-sqlite3';
 import {
   analyticsResultSchema,
   productModelLabel,
-  identifiedModel,
   quadrupleSchema,
   reviewSchema,
   type AnalyticsView,
 } from '@reviewlens/contracts';
+import { purchasedProduct } from './review-context.js';
 import { runProductTitles } from './product-titles.js';
 import { readArtifact } from '../repositories/artifacts.js';
 type Point = AnalyticsView['points'][number];
@@ -66,10 +66,14 @@ export function analyticsView(
       review_id: item.quad.review_id,
       user_id: item.review.user_id,
       aspect: item.quad.normalized_aspect ?? '未知功能',
-      target: product
-        ? identifiedModel(product)
-        : (productModelLabel(item.review.target_hint) ??
-          productModelLabel(item.quad.normalized_target ?? item.quad.target)),
+      target:
+        purchasedProduct(item.review, products)?.model ??
+        (product
+          ? null
+          : (productModelLabel(item.review.target_hint) ??
+            productModelLabel(
+              item.quad.normalized_target ?? item.quad.target,
+            ))),
       opinion: item.quad.opinion,
       sentiment: item.quad.sentiment,
       cluster_id:

@@ -20,6 +20,7 @@ import {
   Form,
   Input,
   InputNumber,
+  Radio,
   Select,
   Space,
   Table,
@@ -29,10 +30,12 @@ import {
 import { z } from 'zod';
 import {
   datasetListSchema,
+  jdCategoryLabels,
+  jdQuotasSchema,
   previewResponseSchema,
   reviewListSchema,
 } from '@reviewlens/contracts';
-import type { ImportIssue, Review } from '@reviewlens/contracts';
+import type { ImportIssue, JdCategory, Review } from '@reviewlens/contracts';
 import { apiRequest } from '../api/client';
 import { normalizeContentExtractJson } from '../api/content-extract';
 
@@ -51,10 +54,25 @@ const reviewColumns = [
       <div className="review-text">
         {value || '（空文本）'}
         {review.created_at ||
+        typeof review.metadata.jd_review_category === 'string' ||
         review.metadata.purchase_spec ||
         review.metadata.source_timestamp ? (
           <details className="source-ref">
             <summary>来源信息</summary>
+            {typeof review.metadata.jd_review_category === 'string' &&
+              Object.hasOwn(
+                jdCategoryLabels,
+                review.metadata.jd_review_category,
+              ) && (
+                <div>
+                  京东分类 ·{' '}
+                  {
+                    jdCategoryLabels[
+                      review.metadata.jd_review_category as JdCategory
+                    ]
+                  }
+                </div>
+              )}
             {review.created_at && (
               <div>
                 {new Date(review.created_at).toLocaleDateString('zh-CN')}
@@ -141,6 +159,19 @@ export function DatasetsPage({
   const [source, setSource] = useState<'file' | 'jd'>('file');
   const [product, setProduct] = useState('');
   const [limit, setLimit] = useState<number | null>(40);
+  const [byCategory, setByCategory] = useState(false);
+  const [quotas, setQuotas] = useState<Record<JdCategory, number | null>>({
+    positive: 20,
+    neutral: 10,
+    negative: 10,
+  });
+  const totalRequested = Object.values(quotas).reduce<number>(
+    (sum, value) => sum + (value ?? 0),
+    0,
+  );
+  const validCount = byCategory
+    ? jdQuotasSchema.safeParse(quotas).success
+    : limit !== null && Number.isInteger(limit) && limit >= 1 && limit <= 200;
 
   const [file, setFile] = useState<File>();
   const [format, setFormat] = useState<'json' | 'jsonl'>('json');
@@ -244,7 +275,7 @@ export function DatasetsPage({
       const result = await apiRequest(
         '/api/datasets/collect/jd',
         jdPreviewSchema,
-        { product, limit },
+        byCategory ? { product, quotas } : { product, limit },
       );
       if (
         result.fatal ||
@@ -451,7 +482,7 @@ export function DatasetsPage({
                 disabled={
                   busy ||
                   (source === 'jd'
-                    ? !product.trim() || !limit
+                    ? !product.trim() || !validCount
                     : !file || (format === 'jsonl' && !name.trim()))
                 }
                 onClick={() => void (source === 'jd' ? collect() : inspect())}
@@ -493,20 +524,75 @@ export function DatasetsPage({
                     }}
                   />
                 </Form.Item>
-                <Form.Item label="最多采集条数" htmlFor="jd-limit">
-                  <InputNumber
-                    id="jd-limit"
-                    min={1}
-                    max={200}
-                    precision={0}
-                    value={limit}
+                <Form.Item label="采集方式">
+                  <Radio.Group
+                    aria-label="采集方式"
+                    value={byCategory}
                     disabled={busy}
-                    onChange={(value) => {
-                      setLimit(value);
+                    onChange={(event) => {
+                      setByCategory(event.target.value);
                       setPreview(undefined);
                     }}
-                  />
+                  >
+                    <Radio.Button value={false}>按总数</Radio.Button>
+                    <Radio.Button value={true}>按好中差评</Radio.Button>
+                  </Radio.Group>
                 </Form.Item>
+                {byCategory ? (
+                  <>
+                    <Space wrap align="start">
+                      {(Object.keys(jdCategoryLabels) as JdCategory[]).map(
+                        (key) => (
+                          <Form.Item
+                            key={key}
+                            label={jdCategoryLabels[key]}
+                            htmlFor={'jd-' + key}
+                          >
+                            <InputNumber
+                              id={'jd-' + key}
+                              min={0}
+                              max={200}
+                              precision={0}
+                              disabled={busy}
+                              value={quotas[key]}
+                              onChange={(value) => {
+                                setQuotas((previous) => ({
+                                  ...previous,
+                                  [key]: value,
+                                }));
+                                setPreview(undefined);
+                              }}
+                            />
+                          </Form.Item>
+                        ),
+                      )}
+                    </Space>
+                    <div>
+                      <Typography.Text
+                        type={validCount ? 'secondary' : 'danger'}
+                        aria-live="polite"
+                      >
+                        合计 {totalRequested} 条。填 0 跳过该类，合计须为 1 至
+                        200 条。
+                      </Typography.Text>
+                    </div>
+                  </>
+                ) : (
+                  <Form.Item label="最多采集条数" htmlFor="jd-limit">
+                    <InputNumber
+                      id="jd-limit"
+                      min={1}
+                      max={200}
+                      precision={0}
+                      value={limit}
+                      disabled={busy}
+                      onChange={(value) => {
+                        setLimit(value);
+                        setPreview(undefined);
+                      }}
+                    />
+                  </Form.Item>
+                )}
                 <Typography.Text type="secondary">
                   如需登录或验证，请在京东窗口完成。
                 </Typography.Text>

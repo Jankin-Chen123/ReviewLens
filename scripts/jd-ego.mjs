@@ -2,10 +2,11 @@ import { writeFileSync } from 'node:fs';
 // Executed by the installed Ego browser's Node SDK, independently of Codex.
 import {
   readReviewPage,
-  collectReviewBatches,
+  collectJdBatches,
+  selectReviewCategory,
 } from '../apps/api/src/collectors/content-extract/jd.ts';
 
-export async function collect(sku, limit, resultFile) {
+export async function collect(sku, plan, resultFile) {
   const url = 'https://item.jd.com/' + sku + '.html';
   const name = 'ReviewLens 采集京东商品 ' + sku;
   const report = (payload) =>
@@ -86,8 +87,10 @@ export async function collect(sku, limit, resultFile) {
       (!product.phone && !product.title.includes('手机'))
     )
       throw new Error('product');
-    const batch = await collectReviewBatches(limit, () =>
-      page.evaluate(readReviewPage),
+    const batch = await collectJdBatches(
+      plan,
+      (options) => page.evaluate(readReviewPage, options),
+      (label) => page.evaluate(selectReviewCategory, label),
     );
     await task.finish({ keep: [] });
     report({ title: product.title, batch });

@@ -13,7 +13,11 @@ import {
 } from '@earendil-works/pi-ai';
 import { reviewSchema } from '@reviewlens/contracts';
 import { openDatabase } from '../repositories/database.js';
-import { runById, runSummary } from '../repositories/analysis.js';
+import {
+  copyExtraction,
+  runById,
+  runSummary,
+} from '../repositories/analysis.js';
 import { RunManager } from './run-manager.js';
 import Fastify from 'fastify';
 import { registerRunRoutes } from '../routes/runs.js';
@@ -913,7 +917,7 @@ it('SIMULATED HTTP: opinion filters preserve run scope, review status, unknowns 
   }
 });
 
-it('SIMULATED JD analysis extracts a title once, persists it, and reuses it for a new run', async () => {
+it('SIMULATED JD analysis reuses the title and purchased variant and sends both to extraction', async () => {
   const f = await fixture();
   const app = Fastify();
   registerRunRoutes(app, f.db, f.manager);
@@ -921,9 +925,9 @@ it('SIMULATED JD analysis extracts a title once, persists it, and reuses it for 
     f.db.prepare("UPDATE datasets SET source='jd' WHERE dataset_id='d'").run();
     f.db
       .prepare(
-        "UPDATE reviews SET payload_json=json_set(payload_json,'$.target_hint',?)",
+        "UPDATE reviews SET payload_json=json_set(payload_json,'$.target_hint',?,'$.metadata.purchase_spec',?)",
       )
-      .run('新品 小米15');
+      .run('新品 小米15', '小米15 Pro 蓝色');
     for (const key of ['first', 'second']) {
       f.reset();
       const { run } = f.manager.create({
@@ -934,7 +938,7 @@ it('SIMULATED JD analysis extracts a title once, persists it, and reuses it for 
       f.setRun(run.run_id);
       await f.manager.idle();
       expect(runById(f.db, run.run_id)?.status).toBe('completed');
-      expect(f.titleCalls()).toBe(1);
+      expect(f.titleCalls()).toBe(2);
       const detail = await app.inject(
         '/api/runs/' + run.run_id + '/reviews/r0',
       );
@@ -948,9 +952,13 @@ it('SIMULATED JD analysis extracts a title once, persists it, and reuses it for 
       expect(calls.length).toBeGreaterThan(0);
       for (const row of calls)
         expect(
-          JSON.parse(JSON.parse(row.payload_json).visible_request.input).focus
-            .product_title_fields.model,
-        ).toBe('15');
+          JSON.parse(JSON.parse(row.payload_json).visible_request.input).focus,
+        ).toMatchObject({
+          product_title_fields: { model: '15' },
+          purchase_spec: '小米15 Pro 蓝色',
+          product_model: '小米 15 Pro',
+          product_model_source: 'metadata.purchase_spec',
+        });
     }
   } finally {
     await app.close();
@@ -1000,99 +1008,143 @@ it('SIMULATED JD analysis rejects unsupported title attributes without caching t
     await f.close();
   }
 });
-it('confirms individual pending opinions once and keeps independent review reasons', async () => {
-  const f = await fixture();
-  const app = Fastify();
-  registerRunRoutes(app, f.db, f.manager);
-  try {
-    const { run } = f.manager.create({
-      dataset_id: 'd',
-      scope: 'extraction',
-      idempotency_key: 'confirm-opinion',
-    });
-    const id = run.run_id;
-    f.setRun(id);
-    await f.manager.idle();
-    const quads = f.db
-      .prepare(
-        'SELECT payload_json FROM quadruples WHERE run_id=? ORDER BY review_id',
-      )
-      .all(id) as { payload_json: string }[];
-    const [first, other] = quads.map((q) => JSON.parse(q.payload_json));
-    for (const q of [first, other]) {
-      q.status = 'needs_review';
-      q.review_reasons = ['TARGET_RAW_UNSUPPORTED'];
-      f.db
+it.each(['confirm', 'reject'] as const)(
+  'records %s for pending opinions once and keeps independent review reasons',
+  async (action) => {
+    const f = await fixture();
+    const app = Fastify();
+    registerRunRoutes(app, f.db, f.manager);
+    try {
+      const { run } = f.manager.create({
+        dataset_id: 'd',
+        scope: 'extraction',
+        idempotency_key: 'confirm-opinion',
+      });
+      const id = run.run_id;
+      f.setRun(id);
+      await f.manager.idle();
+      const quads = f.db
         .prepare(
-          'UPDATE quadruples SET status=?,payload_json=? WHERE quadruple_id=?',
+          'SELECT payload_json FROM quadruples WHERE run_id=? ORDER BY review_id',
         )
-        .run(q.status, JSON.stringify(q), q.quadruple_id);
-      const reasons =
-        q === other
-          ? ['CLASSIFICATION_LABEL_CONFLICT', 'ATOS_REQUIRES_REVIEW']
-          : ['ATOS_REQUIRES_REVIEW'];
+        .all(id) as { payload_json: string }[];
+      const [first, other] = quads.map((q) => JSON.parse(q.payload_json));
+      for (const q of [first, other]) {
+        q.status = 'needs_review';
+        q.review_reasons = ['TARGET_RAW_UNSUPPORTED'];
+        f.db
+          .prepare(
+            'UPDATE quadruples SET status=?,payload_json=? WHERE quadruple_id=?',
+          )
+          .run(q.status, JSON.stringify(q), q.quadruple_id);
+        const reasons =
+          q === other
+            ? ['CLASSIFICATION_LABEL_CONFLICT', 'ATOS_REQUIRES_REVIEW']
+            : ['ATOS_REQUIRES_REVIEW'];
+        f.db
+          .prepare(
+            "UPDATE review_analyses SET status='needs_review',reasons_json=? WHERE run_id=? AND review_id=?",
+          )
+          .run(JSON.stringify(reasons), id, q.review_id);
+      }
+      const extra = { ...first, quadruple_id: 'second-pending' };
       f.db
-        .prepare(
-          "UPDATE review_analyses SET status='needs_review',reasons_json=? WHERE run_id=? AND review_id=?",
-        )
-        .run(JSON.stringify(reasons), id, q.review_id);
-    }
-    const extra = { ...first, quadruple_id: 'second-pending' };
-    f.db
-      .prepare('INSERT INTO quadruples VALUES (?,?,?,?,?)')
-      .run(
-        extra.quadruple_id,
-        id,
-        first.review_id,
-        extra.status,
-        JSON.stringify(extra),
-      );
-    const confirm = (quadId: string, runId = id) =>
-      app.inject({
+        .prepare('INSERT INTO quadruples VALUES (?,?,?,?,?)')
+        .run(
+          extra.quadruple_id,
+          id,
+          first.review_id,
+          extra.status,
+          JSON.stringify(extra),
+        );
+      const confirm = (quadId: string, runId = id) =>
+        app.inject({
+          method: 'POST',
+          url: `/api/runs/${runId}/quadruples/${quadId}/confirm`,
+          payload: {},
+        });
+      const decide = (quadId: string, runId = id) =>
+        app.inject({
+          method: 'POST',
+          url: `/api/runs/${runId}/quadruples/${quadId}/${action}`,
+          payload: {},
+        });
+      const decision = action === 'confirm' ? 'accepted' : 'rejected';
+      expect(
+        (await decide(first.quadruple_id, 'unrelated-run')).statusCode,
+      ).toBe(404);
+      const result = (await decide(first.quadruple_id)).json().data;
+      expect(result).toMatchObject({
+        status: 'needs_review',
+        quadruple: {
+          status: decision,
+          review_reasons: [],
+          evidence: first.evidence,
+          human_review: {
+            decision,
+            previous_reasons: ['TARGET_RAW_UNSUPPORTED'],
+          },
+        },
+      });
+      expect((await decide(first.quadruple_id)).json().data).toEqual(result);
+      const conflicting = await app.inject({
         method: 'POST',
-        url: `/api/runs/${runId}/quadruples/${quadId}/confirm`,
+        url: `/api/runs/${id}/quadruples/${first.quadruple_id}/${action === 'confirm' ? 'reject' : 'confirm'}`,
         payload: {},
       });
-    expect(
-      (await confirm(first.quadruple_id, 'unrelated-run')).statusCode,
-    ).toBe(404);
-    const result = (await confirm(first.quadruple_id)).json().data;
-    expect(result).toMatchObject({
-      status: 'needs_review',
-      quadruple: {
+      expect(conflicting.statusCode).toBe(409);
+      expect((await confirm(extra.quadruple_id)).json().data).toMatchObject({
         status: 'accepted',
-        review_reasons: [],
-        evidence: first.evidence,
-        human_review: { previous_reasons: ['TARGET_RAW_UNSUPPORTED'] },
-      },
-    });
-    expect((await confirm(first.quadruple_id)).json().data).toEqual(result);
-    expect((await confirm(extra.quadruple_id)).json().data).toMatchObject({
-      status: 'accepted',
-      reasons: [],
-    });
-    expect((await confirm(other.quadruple_id)).json().data).toMatchObject({
-      status: 'needs_review',
-      reasons: ['CLASSIFICATION_LABEL_CONFLICT'],
-    });
-    const summary = (await app.inject('/api/runs/' + id)).json().data;
-    expect(summary).toMatchObject({
-      accepted_quadruple_count: 3,
-      needs_review_count: 1,
-    });
-    const detail = (
-      await app.inject(`/api/runs/${id}/reviews/${first.review_id}`)
-    ).json().data;
-    expect(
-      detail.quadruples.every(
-        (q: { status: string }) => q.status === 'accepted',
-      ),
-    ).toBe(true);
-  } finally {
-    await app.close();
-    await f.close();
-  }
-});
+        reasons: [],
+      });
+      expect((await decide(other.quadruple_id)).json().data).toMatchObject({
+        status: 'needs_review',
+        reasons: ['CLASSIFICATION_LABEL_CONFLICT'],
+      });
+      const summary = (await app.inject('/api/runs/' + id)).json().data;
+      expect(summary).toMatchObject({
+        accepted_quadruple_count: action === 'confirm' ? 3 : 1,
+        needs_review_count: 1,
+      });
+      const detail = (
+        await app.inject(`/api/runs/${id}/reviews/${first.review_id}`)
+      ).json().data;
+      expect(detail.status).toBe('accepted');
+      expect(
+        detail.quadruples.find(
+          (q: { quadruple_id: string }) =>
+            q.quadruple_id === first.quadruple_id,
+        ),
+      ).toMatchObject({
+        status: decision,
+        human_review: result.quadruple.human_review,
+      });
+      const pending = (
+        await app.inject(`/api/runs/${id}/reviews?status=needs_review`)
+      ).json().data;
+      expect(
+        pending.items.map((item: { review_id: string }) => item.review_id),
+      ).toEqual([other.review_id]);
+      const copiedId = `review-copy-${action}`;
+      f.db
+        .prepare(
+          'INSERT INTO runs (run_id,dataset_id,scope,status,config_hash,config_json,idempotency_key,request_hash,created_at,updated_at) SELECT ?,dataset_id,scope,status,config_hash,config_json,?,request_hash,created_at,updated_at FROM runs WHERE run_id=?',
+        )
+        .run(copiedId, copiedId, id);
+      copyExtraction(f.db, id, copiedId, [first.review_id]);
+      const copied = (
+        await app.inject(`/api/runs/${copiedId}/reviews/${first.review_id}`)
+      ).json().data;
+      expect(copied.status).toBe('accepted');
+      expect(
+        copied.quadruples.map((q: { status: string }) => q.status).sort(),
+      ).toEqual([decision, 'accepted'].sort());
+    } finally {
+      await app.close();
+      await f.close();
+    }
+  },
+);
 afterEach(() => vi.unstubAllEnvs());
 async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'ReviewLens 任务 '));
@@ -1155,7 +1207,9 @@ async function fixture() {
         return fauxAssistantMessage(
           JSON.stringify({
             brand: '小米',
-            model: '15',
+            model: JSON.parse(latest.content).title.includes('15 Pro')
+              ? '15 Pro'
+              : '15',
             chipset: null,
             ram: null,
             storage: null,

@@ -16,6 +16,7 @@ const issues: Record<string, string> = {
   CLASSIFICATION_LABEL_CONFLICT: '分类结果与所选标签不一致',
   MODEL_INVALID_STRUCTURE: '模型回答的格式无法读取',
   MODEL_OUTPUT_INCOMPLETE: '模型回答不完整',
+  JEV_OPINION_INCONCLUSIVE: 'Jev 对这条观点的依据不够确定，请核对原文。',
   OPINION_UNSUPPORTED_BY_REVIEW:
     '原文没有支持这条观点的全部内容，请核对评价和对象。',
   JEV_INVALID_RESPONSE: '评论判断服务返回的结果不完整',

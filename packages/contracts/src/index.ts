@@ -9,6 +9,7 @@ export * from './annotations.js';
 export * from './evaluations.js';
 export * from './opinion-space.js';
 export * from './product-model.js';
+export * from './jd-collection.js';
 
 export const schemaVersion = '1.0.0' as const;
 export const environmentToolInputSchema = z.strictObject({

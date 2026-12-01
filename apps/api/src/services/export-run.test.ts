@@ -526,8 +526,19 @@ it('invalid stored evidence: accepted mismatch blocks publication; rejected mism
     expect(f.db.prepare('SELECT COUNT(*) n FROM exports').get()).toEqual({
       n: 0,
     });
-    update({ ...altered, status: 'rejected' }, 'rejected');
+    const humanReview = {
+      confirmed_at: '2026-12-01T08:00:00.000Z',
+      decision: 'rejected',
+      previous_reasons: ['EVIDENCE_QUOTE_MISSING'],
+    };
+    update(
+      { ...altered, status: 'rejected', human_review: humanReview },
+      'rejected',
+    );
     const result = createRunExport(f.db, 'r', input);
+    expect(
+      exportedJson(f, 'results.json', result).quadruples[0].human_review,
+    ).toEqual(humanReview);
     expect(
       exportedJson(f, 'results.json', result).quadruples[0].evidence[0]
         .alignment_status,

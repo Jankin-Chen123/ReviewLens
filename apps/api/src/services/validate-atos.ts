@@ -7,8 +7,7 @@ import {
   groundedValue,
   modelMatchesHint,
 } from './evidence-text.js';
-import { identifiedModel } from '@reviewlens/contracts';
-import { recoverGrounding, supportsCategory } from './opinion-grounding.js';
+import { recoverGrounding } from './opinion-grounding.js';
 import type {
   EvidenceCandidate,
   Quadruple,
@@ -17,7 +16,7 @@ import type {
   Review,
 } from '@reviewlens/contracts';
 import type { AnalysisResources } from './analysis-resources.js';
-import type { ReviewContext } from './review-context.js';
+import { purchasedProduct, type ReviewContext } from './review-context.js';
 
 function resolveEvidence(
   evidence: EvidenceCandidate,
@@ -27,7 +26,11 @@ function resolveEvidence(
   const review = sources.get(evidence.review_id);
   if (!review) return { reason: 'EVIDENCE_OUTSIDE_CONTEXT' };
   if (evidence.source === 'review_metadata') {
-    return review.target_hint === evidence.value
+    const value =
+      evidence.path === 'target_hint'
+        ? review.target_hint
+        : review.metadata.purchase_spec;
+    return value === evidence.value
       ? { evidence }
       : { reason: 'METADATA_MISMATCH' };
   }
@@ -106,7 +109,6 @@ export function validateAtos(
       context.focus,
       evidence,
       resources.taxonomy.aspects,
-      reasons,
       context.productTitles,
     );
   }
@@ -118,7 +120,9 @@ export function validateAtos(
   if (
     mode === 'model' &&
     candidate.aspect &&
-    ['unknown', 'implicit'].includes(candidate.aspect_resolution)
+    (['unknown', 'implicit'].includes(candidate.aspect_resolution) ||
+      (candidate.aspect_resolution === 'contextual' &&
+        !context.ancestors.length))
   ) {
     if (fromEvidence(focal('aspect'), candidate.aspect))
       candidate.aspect_resolution = 'explicit';
@@ -185,11 +189,7 @@ export function validateAtos(
       mode === 'model' &&
       candidate.aspect === null &&
       candidate.normalized_aspect &&
-      aspectSources.some(
-        (e) =>
-          e.source === 'review_text' &&
-          supportsCategory(candidate.normalized_aspect!, e.quote),
-      )
+      aspectSources.some((e) => e.source === 'review_text')
     )
   )
     reasons.push('CONTEXTUAL_ASPECT_NOT_IN_ANCESTOR');
@@ -213,19 +213,22 @@ export function validateAtos(
       const alias =
         exactAlias ??
         (spacingMatches.length === 1 ? spacingMatches[0] : undefined);
-      const hint = context.focus.target_hint;
-      const product = hint && context.productTitles?.get(hint);
+      const purchased = purchasedProduct(context.focus, context.productTitles);
       const metadataModel =
         mode === 'model' &&
-        product &&
-        hint &&
-        modelMatchesHint(groundedTarget, hint, context.productTitles) &&
+        purchased &&
+        modelMatchesHint(
+          groundedTarget,
+          purchased.value,
+          context.productTitles,
+        ) &&
         byField('target').some(
           (e) =>
             e.source === 'review_metadata' &&
-            e.review_id === context.focus.review_id,
+            e.review_id === context.focus.review_id &&
+            e.path === purchased.path,
         )
-          ? identifiedModel(product)
+          ? purchased.model
           : null;
       normalizedTarget = alias?.canonical ?? metadataModel;
       targetGranularity =
@@ -253,7 +256,16 @@ export function validateAtos(
         'EVIDENCE_QUOTE_MISSING',
         'AMBIGUOUS_EVIDENCE_QUOTE',
       ].includes(reason) &&
-      focal(item.field).length > 0;
+      (focal(item.field).length > 0 ||
+        (reason === 'AMBIGUOUS_EVIDENCE_QUOTE' &&
+          item.field === 'target' &&
+          groundedTarget !== null &&
+          normalizedTarget !== null &&
+          byField('target').some(
+            (e) =>
+              e.source === 'review_metadata' &&
+              e.review_id === context.focus.review_id,
+          )));
     if (!replaced) reasons.push(reason);
   }
   const unique = [...new Set(reasons)];

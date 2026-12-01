@@ -80,14 +80,36 @@ export function buildReviewContext(
   }
   return { focus, ancestors, warnings };
 }
+export function purchasedProduct(
+  review: Review,
+  titles?: ReadonlyMap<string, ProductTitle>,
+) {
+  const spec = review.metadata.purchase_spec;
+  if (typeof spec === 'string') {
+    const fields = titles?.get(spec);
+    const model = fields && identifiedModel(fields);
+    if (model)
+      return { model, path: 'metadata.purchase_spec' as const, value: spec };
+  }
+  const title = review.target_hint;
+  const fields = title && titles?.get(title);
+  const model = fields && identifiedModel(fields);
+  if (title && model)
+    return { model, path: 'target_hint' as const, value: title };
+}
+
 export function productTitleInput(context: ReviewContext, review: Review) {
   const fields = context.productTitles?.get(review.target_hint ?? '');
-  return (
-    fields && {
-      product_title_fields: fields,
-      product_model: identifiedModel(fields),
-    }
-  );
+  const spec = review.metadata.purchase_spec;
+  const purchased = purchasedProduct(review, context.productTitles);
+  return {
+    ...(fields && { product_title_fields: fields }),
+    ...(typeof spec === 'string' && { purchase_spec: spec }),
+    ...((fields || purchased) && {
+      product_model: purchased?.model ?? null,
+      product_model_source: purchased?.path ?? null,
+    }),
+  };
 }
 export function modelReviewInput(context: ReviewContext) {
   const pick = (review: Review) => ({

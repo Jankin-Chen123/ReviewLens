@@ -30,6 +30,7 @@ async function fixture() {
   });
   const base = {
     runId: 'simulated-run',
+    simulated: true,
     context: { focus, ancestors: [], warnings: [] },
     resources: loadAnalysisResources(),
     client: { runtime, model: faux.getModel() },
@@ -37,11 +38,172 @@ async function fixture() {
   };
   return { faux, base };
 }
+it('SIMULATED verifies a category against the exact buyer wording before reusing an opinion citation', async () => {
+  const { base, faux } = await fixture();
+  const focus = {
+    ...base.context.focus,
+    text: '一眼就看中了这个紫色，很女性。自拍模式也很好看。操作也很简单。',
+  };
+  const examples = [
+    {
+      opinion: '一眼就看中了这个紫色，很女性',
+      aspect: null,
+      normalized_aspect: '外观与设计',
+      aspect_resolution: 'implicit',
+    },
+    {
+      opinion: '自拍模式也很好看',
+      aspect: '拍照',
+      normalized_aspect: '拍照',
+      aspect_resolution: 'explicit',
+    },
+    {
+      opinion: '操作也很简单',
+      aspect: null,
+      normalized_aspect: '系统功能',
+      aspect_resolution: 'implicit',
+    },
+  ];
+  const output = JSON.stringify({
+    reason: 'SIMULATED',
+    quadruples: examples.map((q) => ({
+      ...q,
+      target: null,
+      normalized_target: null,
+      target_granularity: 'unknown',
+      sentiment: 'positive',
+      evidence: (q.aspect
+        ? ['aspect', 'opinion', 'sentiment']
+        : ['opinion', 'sentiment']
+      ).map((field) => ({
+        field,
+        source: 'review_text',
+        review_id: focus.review_id,
+        quote: q.opinion,
+      })),
+    })),
+  });
+  faux.setResponses([
+    fauxAssistantMessage(output),
+    fauxAssistantMessage(output),
+  ]);
+  const jev: JevClient = async (p) => {
+    if (p.questions.opinion_0) {
+      examples.forEach((q, i) =>
+        expect(p.questions['aspect_' + i]?.instructions).toContain(q.opinion),
+      );
+    }
+    return {
+      scores: Object.fromEntries(
+        Object.keys(p.questions).map((k) => [
+          k,
+          k === 'experience' ||
+          k.startsWith('opinion_') ||
+          ['aspect_0', 'aspect_1'].includes(k)
+            ? 0.96
+            : 0.1,
+        ]),
+      ),
+      usage: { input: 0, output: 0, total_tokens: 0 },
+    };
+  };
+  const result = await analyzeReview({
+    ...base,
+    context: { ...base.context, focus },
+    jev,
+  });
+  expect(result.quadruples).toHaveLength(3);
+  for (const q of result.quadruples.slice(0, 2)) {
+    expect(q).toMatchObject({
+      status: 'accepted',
+      aspect: null,
+      aspect_resolution: 'implicit',
+      review_reasons: [],
+    });
+    const refs = q.evidence.filter((e) => e.field === 'aspect');
+    expect(refs).toHaveLength(1);
+    expect(refs[0]).toMatchObject({
+      quote: q.opinion,
+      start: focus.text.indexOf(q.opinion),
+      end: focus.text.indexOf(q.opinion) + q.opinion.length,
+    });
+  }
+  expect(result.quadruples[2]).toMatchObject({
+    status: 'needs_review',
+    review_reasons: expect.arrayContaining(['ASPECT_QUOTE_INCONCLUSIVE']),
+  });
+});
 const classification = {
   is_effective: true,
   labels: ['defect', 'request'],
   reason: 'SIMULATED: 不满意拍照并提出功能请求。',
 };
+const compatibilityOpinion = '很多软件不兼容或者无法下载最新版，功能受限';
+const systemClause = '实话实说系统不咋地';
+function systemCandidate(quote: string) {
+  return {
+    aspect: '系统',
+    normalized_aspect: '系统功能',
+    aspect_resolution: 'explicit',
+    opinion: compatibilityOpinion,
+    sentiment: 'negative',
+    target: null,
+    normalized_target: null,
+    target_granularity: 'unknown',
+    evidence: ['aspect', 'opinion', 'sentiment'].map((field) => ({
+      field,
+      source: 'review_text',
+      review_id: 'simulated-focus',
+      quote: field === 'aspect' ? quote : compatibilityOpinion,
+    })),
+  };
+}
+it('SIMULATED repairs only the aspect citation while keeping the verbatim opinion without a semantic verifier', async () => {
+  const { base, faux } = await fixture();
+  const citation = systemClause + '，' + compatibilityOpinion;
+  const output = (quote: string) =>
+    fauxAssistantMessage(
+      JSON.stringify({
+        reason: 'SIMULATED',
+        quadruples: [systemCandidate(quote)],
+      }),
+    );
+  faux.setResponses([
+    fauxAssistantMessage(JSON.stringify(classification)),
+    output(compatibilityOpinion),
+    output(citation),
+  ]);
+  const result = await analyzeReview({
+    ...base,
+    context: {
+      ...base.context,
+      focus: { ...base.context.focus, text: '手机还可以，' + citation },
+    },
+  });
+  expect(result.calls.map((c) => c.prompt_version)).toEqual([
+    'classify-v3',
+    'extract-v3',
+    'extract-v3+repair-v3',
+  ]);
+  expect(result.calls[2]?.visible_request.input).toContain(
+    '0:ASPECT_RAW_UNSUPPORTED',
+  );
+  expect(result.quadruples).toHaveLength(1);
+  expect(result.quadruples[0]).toMatchObject({
+    status: 'accepted',
+    aspect: '系统',
+    opinion: compatibilityOpinion,
+    aspect_resolution: 'explicit',
+    evidence: expect.arrayContaining([
+      expect.objectContaining({
+        field: 'aspect',
+        quote: citation,
+        start: 6,
+        end: 6 + citation.length,
+      }),
+    ]),
+  });
+});
 it('SIMULATED Jev classifies multiple labels and checks each opinion against the author before publishing', async () => {
   const { base, faux } = await fixture();
   const paraphrase = quadruple('拍照', '拍得模糊', 'negative');
@@ -62,7 +224,9 @@ it('SIMULATED Jev classifies multiple labels and checks each opinion against the
     const scores = Object.fromEntries(
       Object.keys(payload.questions).map((k) => [
         k,
-        ['defect', 'request', 'opinion_0'].includes(k) ? 0.98 : 0.02,
+        ['defect', 'request', 'opinion_0', 'aspect_0'].includes(k)
+          ? 0.98
+          : 0.02,
       ]),
     );
     return { scores, usage: { input: 10, output: 3, total_tokens: 13 } };
@@ -85,6 +249,68 @@ it('SIMULATED Jev classifies multiple labels and checks each opinion against the
   expect(result.status).toBe('needs_review');
 });
 
+it('SIMULATED Jev decides night photography and polarity on the same located words, including uncertain verdicts', async () => {
+  const { base, faux } = await fixture();
+  const text = '晚上拍照灯光炫光比较大';
+  const original = quadruple('拍照', text, 'negative');
+  const input = {
+    ...original,
+    normalized_aspect: '夜景拍摄',
+    target: null,
+    normalized_target: null,
+    target_granularity: 'unknown',
+    evidence: original.evidence
+      .filter((e) => e.field !== 'target')
+      .map((e) => ({ ...e, quote: text })),
+  };
+  faux.setResponses([
+    fauxAssistantMessage(
+      JSON.stringify({
+        reason: 'SIMULATED',
+        quadruples: [
+          input,
+          { ...input, sentiment: 'positive' },
+          { ...input, sentiment: 'neutral' },
+        ],
+      }),
+    ),
+  ]);
+  const jev: JevClient = async (body) => ({
+    scores: Object.fromEntries(
+      Object.keys(body.questions).map((k) => [
+        k,
+        k === 'opinion_1'
+          ? 0.05
+          : k === 'opinion_2'
+            ? 0.5
+            : k === 'defect' || k.startsWith('aspect_') || k === 'opinion_0'
+              ? 0.97
+              : 0.02,
+      ]),
+    ),
+    usage: { input: 0, output: 0, total_tokens: 0 },
+  });
+  const result = await analyzeReview({
+    ...base,
+    context: { ...base.context, focus: { ...base.context.focus, text } },
+    jev,
+  });
+  expect(result.calls.map((c) => c.stage)).toEqual([
+    'classify',
+    'extract',
+    'verify',
+  ]);
+  expect(result.quadruples.map((q) => q.review_reasons)).toEqual([
+    [],
+    ['OPINION_UNSUPPORTED_BY_REVIEW'],
+    ['JEV_OPINION_INCONCLUSIVE'],
+  ]);
+  expect(result.quadruples.map((q) => q.status)).toEqual([
+    'accepted',
+    'needs_review',
+    'needs_review',
+  ]);
+});
 it('SIMULATED unavailable Jev verification never releases unchecked candidates', async () => {
   const { base, faux } = await fixture();
   faux.setResponses([

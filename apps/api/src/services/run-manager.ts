@@ -68,6 +68,7 @@ const toolInput = z.strictObject({ run_id: z.string().min(1) });
 type RunConfig = {
   validation_version?: string;
   decision_model?: string;
+  decision_protocol?: string;
   extraction_variant?: ExtractionVariant;
   review_ids: string[];
   simulated: boolean;
@@ -125,12 +126,7 @@ export class RunManager {
       'utf8',
     );
     const decisionModel =
-      variant === 'validated' &&
-      !this.options.simulated &&
-      !this.options.clientFactory &&
-      process.env.TYPESAFE_API_KEY?.trim()
-        ? jevModel
-        : undefined;
+      variant === 'validated' && !this.options.simulated ? jevModel : undefined;
     const config = {
       scope,
       ...(decisionModel
@@ -302,13 +298,26 @@ export class RunManager {
       undefined,
       variant,
     );
+    if (
+      !source &&
+      version.config.decision_model &&
+      !process.env.TYPESAFE_API_KEY?.trim()
+    )
+      throw new RunError('JEV_NOT_CONFIGURED', 422);
     const runId = randomUUID();
     const now = new Date().toISOString();
+    const sourceConfig: RunConfig | undefined =
+      source && JSON.parse(source.config_json);
     const config: RunConfig = {
-      validation_version: validationVersion,
-      decision_model: source
-        ? (JSON.parse(source.config_json) as RunConfig).decision_model
+      validation_version: sourceConfig
+        ? sourceConfig.validation_version
+        : validationVersion,
+      decision_model: sourceConfig
+        ? sourceConfig.decision_model
         : version.config.decision_model,
+      decision_protocol: sourceConfig
+        ? sourceConfig.decision_protocol
+        : version.config.decision_protocol,
       extraction_variant: variant,
       review_ids: selected,
       simulated:
@@ -561,12 +570,15 @@ export class RunManager {
         const titles = new Set<string>();
         for (const id of pending()) {
           const context = buildReviewContext(map.get(id)!, map);
-          for (const review of [context.focus, ...context.ancestors])
+          for (const review of [context.focus, ...context.ancestors]) {
+            const spec = review.metadata.purchase_spec;
+            if (typeof spec === 'string' && spec.trim()) titles.add(spec);
             if (
-              (dataset.source === 'jd' || review.metadata.page_sku) &&
+              (dataset.source === 'jd' || review.metadata.page_sku || spec) &&
               review.target_hint
             )
               titles.add(review.target_hint);
+          }
         }
         for (const title of titles) {
           if (productTitles.has(title)) continue;
@@ -970,6 +982,7 @@ export class RunManager {
     ) as RunConfig;
     return analyzeReview({
       extractionVariant: config.extraction_variant,
+      simulated: config.simulated,
       jev: config.decision_model ? requestJev : undefined,
       runId,
       context: { ...buildReviewContext(focus, map), productTitles },

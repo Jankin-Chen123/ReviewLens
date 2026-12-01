@@ -254,6 +254,16 @@ export function createRunExport(
         if (!value) throw new Error('EXPORT_QUADRUPLE_REFERENCE_MISSING');
         return value;
       };
+      const specCitations = new Set(
+        quads.flatMap((quad) =>
+          quad.evidence.flatMap((e) =>
+            e.source === 'review_metadata' &&
+            e.path === 'metadata.purchase_spec'
+              ? [e.review_id]
+              : [],
+          ),
+        ),
+      );
       const publishedReviews = reviews.map((review) => ({
         review_id: reviewId(review.review_id),
         user_id: userId(review.user_id),
@@ -274,7 +284,11 @@ export function createRunExport(
         thread_id:
           review.thread_id === null ? null : threadMap.get(review.thread_id)!,
         source_url: null,
-        metadata: {},
+        metadata:
+          specCitations.has(review.review_id) &&
+          typeof review.metadata.purchase_spec === 'string'
+            ? { purchase_spec: redact(review.metadata.purchase_spec) }
+            : {},
         record_role: selected.has(review.review_id)
           ? 'selected'
           : 'context_only',
@@ -317,6 +331,7 @@ export function createRunExport(
         ...(quad.human_review && {
           human_review: {
             confirmed_at: quad.human_review.confirmed_at,
+            decision: quad.human_review.decision ?? 'accepted',
             previous_reasons: quad.human_review.previous_reasons.map(redact),
           },
         }),

@@ -16,6 +16,8 @@ import {
   NotificationOutlined,
   StopOutlined,
   DisconnectOutlined,
+  CheckOutlined,
+  CloseOutlined,
 } from '@ant-design/icons';
 import {
   Alert,
@@ -32,6 +34,7 @@ import {
   Tag,
   Tabs,
   Typography,
+  Tooltip,
 } from 'antd';
 import { z } from 'zod';
 import {
@@ -71,7 +74,7 @@ const statuses: Record<string, string> = {
   interrupted: '已中断',
   accepted: '已核对',
   needs_review: '待复核',
-  rejected: '已拒绝',
+  rejected: '已排除',
 };
 type ContentLabel = z.infer<typeof contentLabelSchema>;
 const categories = {
@@ -146,7 +149,10 @@ export function AnalysisPage({
   const detailRequest = useRef(0);
   const [focusedQuad, setFocusedQuad] = useState<string>();
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [confirming, setConfirming] = useState<string>();
+  const [reviewing, setReviewing] = useState<{
+    id: string;
+    action: 'confirm' | 'reject';
+  }>();
   const [resultTab, setResultTab] = useState('opinions');
   const [revision, setRevision] = useState(0);
   const [latestEvent, setLatestEvent] = useState('');
@@ -394,12 +400,15 @@ export function AnalysisPage({
       }
     }
   }
-  async function confirm(quad: AnalysisItem['quadruples'][number]) {
-    setConfirming(quad.quadruple_id);
+  async function reviewOpinion(
+    quad: AnalysisItem['quadruples'][number],
+    action: 'confirm' | 'reject',
+  ) {
+    setReviewing({ id: quad.quadruple_id, action });
     setError('');
     try {
       const result = await apiRequest(
-        `/api/runs/${encodeURIComponent(quad.run_id)}/quadruples/${encodeURIComponent(quad.quadruple_id)}/confirm`,
+        `/api/runs/${encodeURIComponent(quad.run_id)}/quadruples/${encodeURIComponent(quad.quadruple_id)}/${action}`,
         analysisItemSchema
           .pick({ status: true, reasons: true })
           .extend({ quadruple: quadrupleSchema }),
@@ -425,19 +434,47 @@ export function AnalysisPage({
         cause instanceof Error ? cause.message : '未能保存复核结果，请重试。',
       );
     } finally {
-      setConfirming(undefined);
+      setReviewing(undefined);
     }
   }
-  const confirmButton = (quad: AnalysisItem['quadruples'][number]) =>
+  const reviewActions = (quad: AnalysisItem['quadruples'][number]) =>
     quad.status === 'needs_review' && (
-      <Button
-        size="small"
-        loading={confirming === quad.quadruple_id}
-        disabled={Boolean(confirming && confirming !== quad.quadruple_id)}
-        onClick={() => void confirm(quad)}
-      >
-        确认复核
-      </Button>
+      <div className="opinion-review-actions">
+        <Tooltip title="确认观点正确，标记为已核对">
+          <Button
+            size="small"
+            type="text"
+            className="opinion-review-approve"
+            icon={<CheckOutlined />}
+            aria-label="确认通过"
+            loading={
+              reviewing?.id === quad.quadruple_id &&
+              reviewing.action === 'confirm'
+            }
+            disabled={Boolean(reviewing)}
+            onClick={() => void reviewOpinion(quad, 'confirm')}
+          >
+            通过
+          </Button>
+        </Tooltip>
+        <Tooltip title="判定观点有误，标记为已排除">
+          <Button
+            size="small"
+            type="text"
+            className="opinion-review-reject"
+            icon={<CloseOutlined />}
+            aria-label="判定错误"
+            loading={
+              reviewing?.id === quad.quadruple_id &&
+              reviewing.action === 'reject'
+            }
+            disabled={Boolean(reviewing)}
+            onClick={() => void reviewOpinion(quad, 'reject')}
+          >
+            排除
+          </Button>
+        </Tooltip>
+      </div>
     );
   const running = runs.some(active);
   const rechecked =
@@ -472,12 +509,23 @@ export function AnalysisPage({
     setTaskOpen(true);
   };
   const wideFeed = Grid.useBreakpoint().md;
+  const feedItems =
+    status === 'needs_review'
+      ? items
+          .filter((item) => item.status === 'needs_review')
+          .map((item) => ({
+            ...item,
+            quadruples: item.quadruples.filter(
+              (quad) => quad.status === 'needs_review',
+            ),
+          }))
+      : items;
   const feedColumns = wideFeed
     ? [
-        items.filter((_, index) => index % 2 === 0),
-        items.filter((_, index) => index % 2 === 1),
+        feedItems.filter((_, index) => index % 2 === 0),
+        feedItems.filter((_, index) => index % 2 === 1),
       ]
-    : [items];
+    : [feedItems];
   const opinions = (
     <div className="panel-stack">
       <div className="feed-filters">
@@ -589,22 +637,22 @@ export function AnalysisPage({
                               .filter(Boolean)
                               .join(' · ')}
                           </small>
-                          {confirmButton(q)}
-                          {q.review_reasons.length > 0 && (
-                            <p className="review-notice">
-                              {opinionReviewMessage(q)}
-                            </p>
-                          )}
                         </div>
+                        {reviewActions(q)}
+                        {q.review_reasons.length > 0 && (
+                          <p className="review-notice">
+                            {opinionReviewMessage(q)}
+                          </p>
+                        )}
                       </li>
                     ))}
                   </ul>
-                ) : (
+                ) : status !== 'needs_review' ? (
                   <p className="no-opinion">
                     {item.classification?.normalized_text ||
                       '这条评论暂无可展示的观点。'}
                   </p>
-                )}
+                ) : null}
                 {item.status !== 'accepted' &&
                   item.reasons.some(
                     (reason) => reason !== 'ATOS_REQUIRES_REVIEW',
@@ -618,7 +666,7 @@ export function AnalysisPage({
           </div>
         ))}
       </div>
-      {!items.length && (
+      {!feedItems.length && (
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={
@@ -1152,6 +1200,7 @@ export function AnalysisPage({
                   size="small"
                   key={quad.quadruple_id}
                   title={`“${quad.opinion}” · ${sentimentNames[quad.sentiment]}`}
+                  extra={reviewActions(quad)}
                   className={
                     quad.quadruple_id === focusedQuad
                       ? 'focused-evidence'
@@ -1171,7 +1220,6 @@ export function AnalysisPage({
                     </Space>
                   </p>
                   <Tag>{statuses[quad.status]}</Tag>
-                  {confirmButton(quad)}
                   {quad.review_reasons.length > 0 && (
                     <Alert
                       type="warning"
@@ -1191,8 +1239,11 @@ export function AnalysisPage({
                               (other) =>
                                 e.review_id === other.review_id &&
                                 e.source === other.source &&
-                                (e.source === 'review_metadata' ||
-                                  (other.source === 'review_text' &&
+                                ((e.source === 'review_metadata' &&
+                                  other.source === 'review_metadata' &&
+                                  other.path === e.path) ||
+                                  (e.source === 'review_text' &&
+                                    other.source === 'review_text' &&
                                     other.start === e.start &&
                                     other.end === e.end)),
                             ) === i,
@@ -1201,7 +1252,9 @@ export function AnalysisPage({
                           <p className="source-quote" key={i}>
                             <strong>
                               {e.source === 'review_metadata'
-                                ? '商品信息'
+                                ? e.path === 'metadata.purchase_spec'
+                                  ? '购买规格'
+                                  : '商品信息'
                                 : e.review_id === detail.focus.review_id
                                   ? '当前评论'
                                   : '回复上文'}

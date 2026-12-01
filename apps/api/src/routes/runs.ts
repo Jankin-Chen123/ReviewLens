@@ -11,7 +11,7 @@ import {
 } from '@reviewlens/contracts';
 import {
   datasetReviews,
-  confirmOpinion,
+  reviewOpinion,
   listQuadruples,
   runById,
   runSummary,
@@ -98,6 +98,8 @@ export function registerRunRoutes(
             CHECKPOINT_CONFIG_CHANGED: '模型或提示词配置已变化，请创建新任务',
             IDEMPOTENCY_CONFLICT: '启动标识已用于其他参数',
             RUN_NOT_RESUMABLE: '当前任务状态不能恢复',
+            JEV_NOT_CONFIGURED:
+              '缺少 Jev 核对服务配置，请设置 TYPESAFE_API_KEY 后重启服务。',
             LLM_CONFIGURATION_INVALID: '文本大模型配置尚不完整',
             EXPERIMENT_REQUIRES_EXTRACTION: 'A／B基线仅支持独立观点提取任务',
             EXPERIMENT_SOURCE_NOT_REUSABLE:
@@ -239,21 +241,28 @@ export function registerRunRoutes(
       return { data: listQuadruples(db, request.params.id, parsed.data) };
     },
   );
-  app.post<{ Params: { id: string; quadId: string } }>(
-    '/api/runs/:id/quadruples/:quadId/confirm',
-    async (request, reply) => {
-      const result = confirmOpinion(
-        db,
-        request.params.id,
-        request.params.quadId,
-      );
-      if (!result)
-        return reply.code(404).send(error('OPINION_NOT_FOUND', request.id));
-      if (result === 'rejected')
-        return reply.code(409).send(error('OPINION_REJECTED', request.id));
-      return { data: result };
-    },
-  );
+  for (const [action, decision] of [
+    ['confirm', 'accepted'],
+    ['reject', 'rejected'],
+  ] as const)
+    app.post<{ Params: { id: string; quadId: string } }>(
+      `/api/runs/:id/quadruples/:quadId/${action}`,
+      async (request, reply) => {
+        const result = reviewOpinion(
+          db,
+          request.params.id,
+          request.params.quadId,
+          decision,
+        );
+        if (!result)
+          return reply.code(404).send(error('OPINION_NOT_FOUND', request.id));
+        if (typeof result === 'string')
+          return reply
+            .code(409)
+            .send(error(`OPINION_${result.toUpperCase()}`, request.id));
+        return { data: result };
+      },
+    );
   app.get<{ Params: { id: string; reviewId: string } }>(
     '/api/runs/:id/reviews/:reviewId',
     async (request, reply) => {

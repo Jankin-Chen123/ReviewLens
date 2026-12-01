@@ -7,7 +7,7 @@ import {
 import { productTitleInput, type ReviewContext } from './review-context.js';
 
 export const jevModel = 'jev-1.14.0';
-export const jevVersion = 'jev-decisions-v1';
+export const jevVersion = 'jev-decisions-v3';
 type Question = {
   type: 'noul';
   instructions: string;
@@ -31,6 +31,7 @@ const labelQuestions = {
 
 function state(context: ReviewContext) {
   const pick = (r: ReviewContext['focus']) => ({
+    review_id: r.review_id,
     text: r.text,
     product_hint: r.target_hint,
     ...productTitleInput(context, r),
@@ -85,37 +86,134 @@ function opinionQuotes(quad: Quadruple) {
   );
 }
 
+const aspectEvidenceIssues = new Set([
+  'ASPECT_EVIDENCE_REQUIRED',
+  'IMPLICIT_ASPECT_NOT_IN_FOCUS',
+  'ASPECT_RAW_UNSUPPORTED',
+  'EXPLICIT_ASPECT_NOT_IN_FOCUS',
+  'IMPLICIT_ASPECT_MUST_HAVE_NULL_RAW',
+]);
+
+// A semantic decision can support a category, but cannot make its name a
+// verbatim quotation. Ask about the exact opinion span, not adjacent opinions.
+function aspectQuote(quad: Quadruple) {
+  if (
+    !quad.normalized_aspect ||
+    !['explicit', 'implicit'].includes(quad.aspect_resolution) ||
+    (quad.aspect !== null && quad.aspect !== quad.normalized_aspect) ||
+    !quad.review_reasons.some((reason) => aspectEvidenceIssues.has(reason)) ||
+    quad.review_reasons.some((reason) =>
+      [
+        'ASPECT_OUTSIDE_TAXONOMY',
+        'EVIDENCE_OUTSIDE_CONTEXT',
+        'INVALID_EVIDENCE_OFFSETS',
+        'EVIDENCE_QUOTE_MISSING',
+        'AMBIGUOUS_EVIDENCE_QUOTE',
+      ].includes(reason),
+    )
+  )
+    return;
+  const citations = quad.evidence.filter((e) => e.field === 'opinion');
+  const quote = citations[0];
+  if (
+    citations.length !== 1 ||
+    quote?.source !== 'review_text' ||
+    quote.review_id !== quad.review_id
+  )
+    return;
+  const offset = quote.quote.indexOf(quad.opinion);
+  if (offset < 0 || offset !== quote.quote.lastIndexOf(quad.opinion)) return;
+  const start = quote.start + offset,
+    end = start + quad.opinion.length;
+  if (
+    quad.evidence.some(
+      (e) =>
+        e.field === 'aspect' &&
+        (e.source !== 'review_text' ||
+          e.review_id !== quad.review_id ||
+          e.end <= start ||
+          e.start >= end),
+    )
+  )
+    return;
+  return {
+    ...quote,
+    field: 'aspect' as const,
+    start,
+    end,
+    quote: quad.opinion,
+  };
+}
+
+// Only format or evidence issues require another extraction. Jev can adjudicate
+// a category proposed from a locatable buyer quotation in the verification call.
+export function issuesBeforeVerification(quad: Quadruple) {
+  const implicitCitation = aspectQuote(quad);
+  return quad.review_reasons.filter(
+    (reason) =>
+      reason !== 'OPINION_NOT_IN_FOCUS_EVIDENCE' &&
+      reason !== 'SENTIMENT_NOT_IN_FOCUS_EVIDENCE' &&
+      !(implicitCitation && aspectEvidenceIssues.has(reason)),
+  );
+}
+
 export function groundingPayload(
   context: ReviewContext,
   quads: Quadruple[],
 ): JevPayload {
+  const aspectQuestions: Record<string, Question> = {};
+  quads.forEach((quad, index) => {
+    const cite = aspectQuote(quad);
+    if (quad.normalized_aspect || quad.aspect)
+      aspectQuestions['aspect_' + index] = {
+        type: 'noul',
+        instructions:
+          '结合整条评论及引用，当前作者的这项评价是否支持给出的功能分类？' +
+          JSON.stringify({
+            观点: quad.opinion,
+            原话: cite?.quote ?? opinionQuotes(quad),
+            功能原词: quad.aspect,
+            分类: quad.normalized_aspect ?? quad.aspect,
+            功能引用: quad.evidence.filter((e) => e.field === 'aspect'),
+          }),
+        criteria: {
+          true: '这段话具体描述了属于该分类的特征、使用行为或体验，分类名不必逐字出现。',
+          false:
+            '只有笼统褒贬、指代不明、分类不符，或误借不相关分句或商品卖点才能成立。',
+        },
+      };
+  });
   return {
     model: jevModel,
     state: state(context),
-    questions: Object.fromEntries(
-      quads.map((quad, index) => [
-        'opinion_' + index,
-        {
-          type: 'noul',
-          instructions:
-            '结合当前作者的整条评论，引用的评价原句能否支持这项判断？' +
-            JSON.stringify({
-              评价原句: opinionQuotes(quad),
-              功能: quad.normalized_aspect ?? quad.aspect,
-              对象: quad.normalized_target ?? quad.target,
-              观点: quad.opinion,
-              褒贬: { positive: '正面', negative: '负面', neutral: '中性' }[
-                quad.sentiment
-              ],
-            }),
-          criteria: {
-            true: '作者表达了相同意思，同义表达、反问和简短评价都成立。回复上文可以解释指代，商品提示可以解释当前商品。',
-            false:
-              '判断添加了原话没有的具体事实、弄错功能或对象、颠倒意思，或者把其他人的观点当成作者的。',
+    questions: {
+      ...aspectQuestions,
+      ...Object.fromEntries(
+        quads.map((quad, index) => [
+          'opinion_' + index,
+          {
+            type: 'noul',
+            instructions:
+              '结合当前作者的整条评论，引用的评价原句能否支持这项判断？' +
+              JSON.stringify({
+                评价原句: opinionQuotes(quad),
+                证据: quad.evidence,
+                功能: quad.normalized_aspect ?? quad.aspect,
+                对象: quad.normalized_target ?? quad.target,
+                观点: quad.opinion,
+                褒贬: { positive: '正面', negative: '负面', neutral: '中性' }[
+                  quad.sentiment
+                ],
+              }),
+            criteria: {
+              true: '作者表达了相同意思，同义表达、反问和简短评价都成立。回复上文可以解释指代，买家未另指型号时默认评价当前所购商品，购买规格明确标了型号时优先于标题；颜色和容量不计入型号。',
+              false:
+                '判断添加了原话没有的具体事实、弄错功能或比较对象、遗漏否定或条件、颠倒褒贬，或者把其他人的观点当成作者的。',
+            },
           },
-        },
-      ]),
-    ),
+        ]),
+      ),
+    },
   };
 }
 
@@ -123,6 +221,7 @@ export function applyGroundingDecision(
   quad: Quadruple,
   probability: number,
   callId: string,
+  aspectProbability?: number,
 ): Quadruple {
   const reasons = new Set(quad.review_reasons);
   let opinion = quad.opinion;
@@ -131,8 +230,9 @@ export function applyGroundingDecision(
   const quote = citations[0];
   if (probability < 0.3) {
     reasons.add('OPINION_UNSUPPORTED_BY_REVIEW');
+  } else if (!(probability > 0.7)) {
+    reasons.add('JEV_OPINION_INCONCLUSIVE');
   } else if (
-    probability > 0.7 &&
     citations.length === 1 &&
     quote?.source === 'review_text' &&
     quote.review_id === quad.review_id
@@ -148,8 +248,34 @@ export function applyGroundingDecision(
       evidence.push({ ...quote, field: 'sentiment' });
     }
   }
+  const cite =
+    aspectProbability !== undefined &&
+    aspectProbability > 0.7 &&
+    probability > 0.7
+      ? aspectQuote(quad)
+      : undefined;
+  if (
+    (quad.normalized_aspect || quad.aspect) &&
+    !(aspectProbability !== undefined && aspectProbability > 0.7)
+  )
+    reasons.add('ASPECT_QUOTE_INCONCLUSIVE');
+  if (cite) {
+    for (const reason of aspectEvidenceIssues) reasons.delete(reason);
+    if (
+      !evidence.some(
+        (e) =>
+          e.field === 'aspect' &&
+          e.source === 'review_text' &&
+          e.review_id === cite.review_id &&
+          e.start === cite.start &&
+          e.end === cite.end,
+      )
+    )
+      evidence.push(cite);
+  }
   return {
     ...quad,
+    ...(cite && { aspect: null, aspect_resolution: 'implicit' as const }),
     opinion,
     evidence,
     judgment_call_id: callId,

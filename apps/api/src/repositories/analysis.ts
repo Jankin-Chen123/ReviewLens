@@ -1,18 +1,13 @@
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import {
-  loadAnalysisResources,
-  validationVersion,
-} from '../services/analysis-resources.js';
-import { runProductTitles } from '../services/product-titles.js';
-import { recheckOpinion } from '../services/recheck-opinion.js';
-import {
   classificationSchema,
   quadrupleSchema,
   reviewSchema,
   extractionVariantSchema,
   quadrupleListItemSchema,
   type QuadrupleQuery,
+  type Quadruple,
 } from '@reviewlens/contracts';
 import type {
   ModelCallRecord,
@@ -54,10 +49,11 @@ export function datasetReviews(db: Database.Database, datasetId: string) {
       .all(datasetId) as { payload_json: string }[]
   ).map((row) => reviewSchema.parse(JSON.parse(row.payload_json)));
 }
-export function confirmOpinion(
+export function reviewOpinion(
   db: Database.Database,
   runId: string,
   quadId: string,
+  decision: 'accepted' | 'rejected',
 ) {
   return db
     .transaction(() => {
@@ -80,20 +76,22 @@ export function confirmOpinion(
       const quad = quadrupleSchema.parse(JSON.parse(row.payload_json));
       let status = row.status;
       let reasons = JSON.parse(row.reasons_json) as string[];
-      if (quad.status === 'rejected') return 'rejected' as const;
+      if (quad.status !== 'needs_review' && quad.status !== decision)
+        return quad.status;
       if (quad.status === 'needs_review') {
         quad.human_review = {
           confirmed_at: new Date().toISOString(),
+          decision,
           previous_reasons: quad.review_reasons,
         };
-        quad.status = 'accepted';
+        quad.status = decision;
         quad.review_reasons = [];
         db.prepare(
-          "UPDATE quadruples SET status='accepted',payload_json=? WHERE run_id=? AND quadruple_id=?",
-        ).run(JSON.stringify(quad), runId, quadId);
+          'UPDATE quadruples SET status=?,payload_json=? WHERE run_id=? AND quadruple_id=?',
+        ).run(decision, JSON.stringify(quad), runId, quadId);
         const unresolved = db
           .prepare(
-            "SELECT 1 FROM quadruples WHERE run_id=? AND review_id=? AND status!='accepted' LIMIT 1",
+            "SELECT 1 FROM quadruples WHERE run_id=? AND review_id=? AND status!='accepted' AND COALESCE(json_extract(payload_json,'$.human_review.decision'),'')!='rejected' LIMIT 1",
           )
           .get(runId, quad.review_id);
         if (
@@ -321,20 +319,11 @@ export function copyExtraction(
   sourceRunId: string,
   targetRunId: string,
   reviewIds: string[],
+  verified?: ReadonlyMap<string, Quadruple>,
 ) {
-  const source = runById(db, sourceRunId)!;
-  const oldConfig = JSON.parse(source.config_json);
   db.prepare(
     'INSERT INTO run_product_titles (run_id,title,cache_key) SELECT ?,title,cache_key FROM run_product_titles WHERE run_id=?',
   ).run(targetRunId, sourceRunId);
-  const productTitles = runProductTitles(db, targetRunId);
-  const resources =
-    oldConfig.validation_version !== validationVersion
-      ? loadAnalysisResources()
-      : null;
-  const reviews = new Map(
-    datasetReviews(db, source.dataset_id).map((r) => [r.review_id, r]),
-  );
   for (const id of reviewIds) {
     const row = db
       .prepare('SELECT * FROM review_analyses WHERE run_id=? AND review_id=?')
@@ -356,12 +345,6 @@ export function copyExtraction(
       row.raw_extractions_json,
     );
     const contextIds: string[] = JSON.parse(row.context_review_ids_json);
-    const context = {
-      productTitles,
-      focus: reviews.get(id)!,
-      ancestors: contextIds.map((key) => reviews.get(key)!),
-      warnings: [],
-    };
     const quads = (
       db
         .prepare(
@@ -371,7 +354,9 @@ export function copyExtraction(
     ).map((item) => {
       const quad = quadrupleSchema.parse(JSON.parse(item.payload_json));
       return {
-        ...(resources ? recheckOpinion(quad, raw, context, resources) : quad),
+        ...(quad.human_review
+          ? quad
+          : (verified?.get(quad.quadruple_id) ?? quad)),
         run_id: targetRunId,
         quadruple_id: `quad-${createHash('sha256')
           .update(JSON.stringify([targetRunId, quad.quadruple_id]))
@@ -384,7 +369,12 @@ export function copyExtraction(
         r !== 'ATOS_REQUIRES_REVIEW' &&
         r !== 'EFFECTIVE_WITHOUT_SUPPORTED_ATOS',
     );
-    if (quads.some((q) => q.status !== 'accepted'))
+    if (
+      quads.some(
+        (q) =>
+          q.status !== 'accepted' && q.human_review?.decision !== 'rejected',
+      )
+    )
       reasons.push('ATOS_REQUIRES_REVIEW');
     saveReviewAnalysis(db, targetRunId, {
       review_id: id,

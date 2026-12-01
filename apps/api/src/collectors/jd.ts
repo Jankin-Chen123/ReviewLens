@@ -3,28 +3,39 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { chromium, type Page } from 'playwright-core';
 import { z } from 'zod';
+import { jdQuotasSchema, type JdCollectionPlan } from '@reviewlens/contracts';
 import { getLocalConfig } from '../config/environment.js';
-import { collectReviewBatches, readReviewPage } from './content-extract/jd.js';
+import {
+  collectJdBatches,
+  readReviewPage,
+  selectReviewCategory,
+} from './content-extract/jd.js';
 
-export const jdCollectionInput = z.strictObject({
-  product: z
-    .string()
-    .trim()
-    .max(4096)
-    .transform((value, ctx) => {
-      const match =
-        /^(?:https:\/\/item\.jd\.com\/(\d{1,20})\.html(?:[?#].*)?|(\d{1,20}))$/i.exec(
-          value,
-        );
-      if (match) return (match[1] ?? match[2])!;
-      ctx.addIssue({
-        code: 'custom',
-        message: '请输入京东电脑端商品链接或数字商品编号',
-      });
-      return z.NEVER;
-    }),
-  limit: z.number().int().min(1).max(200).default(40),
-});
+export const jdCollectionInput = z
+  .strictObject({
+    product: z
+      .string()
+      .trim()
+      .max(4096)
+      .transform((value, ctx) => {
+        const match =
+          /^(?:https:\/\/item\.jd\.com\/(\d{1,20})\.html(?:[?#].*)?|(\d{1,20}))$/i.exec(
+            value,
+          );
+        if (match) return (match[1] ?? match[2])!;
+        ctx.addIssue({
+          code: 'custom',
+          message: '请输入京东电脑端商品链接或数字商品编号',
+        });
+        return z.NEVER;
+      }),
+    limit: z.number().int().min(1).max(200).optional(),
+    quotas: jdQuotasSchema.optional(),
+  })
+  .refine(
+    (input) => input.limit === undefined || input.quotas === undefined,
+    '请选择总数或分类数量',
+  );
 
 export class JdCollectionError extends Error {}
 
@@ -38,7 +49,11 @@ async function checkJdAccess(page: Page) {
     );
 }
 
-export async function readJdProduct(page: Page, sku: string, limit: number) {
+export async function readJdProduct(
+  page: Page,
+  sku: string,
+  plan: JdCollectionPlan,
+) {
   const url = 'https://item.jd.com/' + sku + '.html';
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await checkJdAccess(page);
@@ -91,8 +106,10 @@ export async function readJdProduct(page: Page, sku: string, limit: number) {
     throw new JdCollectionError(
       '无法从商品页确认手机品类，请使用京东手机商品链接。',
     );
-  const batch = await collectReviewBatches(limit, () =>
-    page.evaluate(readReviewPage),
+  const batch = await collectJdBatches(
+    plan,
+    (options) => page.evaluate(readReviewPage, options),
+    (label) => page.evaluate(selectReviewCategory, label),
   );
   return buildCollection(sku, title, batch);
 }
@@ -100,32 +117,33 @@ export async function readJdProduct(page: Page, sku: string, limit: number) {
 function buildCollection(
   sku: string,
   title: string,
-  batch: Awaited<ReturnType<typeof collectReviewBatches>>,
+  batch: Awaited<ReturnType<typeof collectJdBatches>>,
 ) {
   const url = 'https://item.jd.com/' + sku + '.html';
   if (!batch.reviews.length)
-    throw new JdCollectionError(
-      '没有读取到买家评价正文，京东页面结构可能已经变化。',
-    );
-  const reviews = batch.reviews.map(({ key, sourceId, text, time, spec }) => {
-    const id =
-      sourceId || createHash('sha256').update(key).digest('hex').slice(0, 24);
-    const fullDate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time);
-    return {
-      review_id: 'jd-' + sku + '-' + id,
-      text,
-      user_id: null,
-      target_hint: title,
-      created_at: fullDate ? time.replace(' ', 'T') + '+08:00' : null,
-      source_url: url,
-      metadata: {
-        page_sku: sku,
-        purchase_spec: spec || null,
-        source_timestamp: time || null,
-        id_source: sourceId ? 'platform' : 'adapter',
-      },
-    };
-  });
+    throw new JdCollectionError('没有读取到买家评价正文。' + batch.reason);
+  const reviews = batch.reviews.map(
+    ({ key, sourceId, text, time, spec, category }) => {
+      const id =
+        sourceId || createHash('sha256').update(key).digest('hex').slice(0, 24);
+      const fullDate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time);
+      return {
+        review_id: 'jd-' + sku + '-' + id,
+        text,
+        user_id: null,
+        target_hint: title,
+        created_at: fullDate ? time.replace(' ', 'T') + '+08:00' : null,
+        source_url: url,
+        metadata: {
+          page_sku: sku,
+          ...(category && { jd_review_category: category }),
+          purchase_spec: spec || null,
+          source_timestamp: time || null,
+          id_source: sourceId ? 'platform' : 'adapter',
+        },
+      };
+    },
+  );
   return {
     reason: batch.reason,
     file: {
@@ -141,11 +159,11 @@ function buildCollection(
   };
 }
 
-export async function collectJdProduct(sku: string, limit: number) {
+export async function collectJdProduct(sku: string, plan: JdCollectionPlan) {
   const profile = join(getLocalConfig().dataDir, 'jd-browser');
   const preferred = process.env.REVIEWLENS_JD_BROWSER;
   if (!preferred || preferred === 'ego') {
-    const result = await collectWithEgo(sku, limit).catch((error) => {
+    const result = await collectWithEgo(sku, plan).catch((error) => {
       throw new JdCollectionError(error.message);
     });
     if (result) return buildCollection(sku, result.title, result.batch);
@@ -172,7 +190,7 @@ export async function collectJdProduct(sku: string, limit: number) {
     });
   try {
     const page = context.pages()[0] ?? (await context.newPage());
-    return await readJdProduct(page, sku, limit);
+    return await readJdProduct(page, sku, plan);
   } finally {
     await context.close();
   }
