@@ -6,7 +6,7 @@
 
 “这台手机白天拍人很好看，晚上拍孩子总是糊。”这条来自品牌故事的示例里，用户既肯定了日间人像，也指出了夜间抓拍的问题。ReviewLens 把两种体验分别记成观点。产品经理可以在图上找还有谁提过暗光抓拍，品牌团队也可以点回原话，看看用户在什么场景下会说一台手机“拍照好”。
 
-[📕产品文档]([product-assets/使用流程展示.mp4](https://nankai.feishu.cn/wiki/RhMOwPMoGij3vOkR6QzcDWJZnxb)) 
+[📕产品文档](https://nankai.feishu.cn/wiki/RhMOwPMoGij3vOkR6QzcDWJZnxb)
 
 
 ![aH8Rf1wOb7dPmpPyJICcuvAwtxSDXdSn.webp](https://cdn.nodeimage.com/i/aH8Rf1wOb7dPmpPyJICcuvAwtxSDXdSn.webp)
